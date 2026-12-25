@@ -336,6 +336,51 @@ fn prompt_placeholder_restrictions() {
 }
 
 #[test]
+fn custom_workflow_prompt_and_description_are_validated() {
+    let mut config = AiChatConfig::default();
+    assert!(config.validate().is_ok(), "默认配置必须通过校验");
+
+    // 提示词/描述超 4000 字符拒绝，错误消息带字段路径（面板字段级错误依赖它）。
+    config.tool_prompts.custom_workflow = "字".repeat(4_001);
+    let message = config.validate().unwrap_err().to_string();
+    assert!(
+        message.contains("ai_chat.tool_prompts.custom_workflow"),
+        "message={message}"
+    );
+    config.tool_prompts.custom_workflow = "字".repeat(4_000);
+    assert!(config.validate().is_ok(), "正好 4000 字符应允许");
+
+    config.tool_descriptions.custom_workflow = "字".repeat(4_001);
+    let message = config.validate().unwrap_err().to_string();
+    assert!(
+        message.contains("ai_chat.tool_descriptions.custom_workflow"),
+        "message={message}"
+    );
+    config.tool_descriptions.custom_workflow = "字".repeat(4_000);
+    assert!(config.validate().is_ok());
+
+    // 这两个字段不支持 {{...}} 占位符（与其余工具提示词/描述同一口径）。
+    config.tool_prompts.custom_workflow = "含 {{question}} 占位符".into();
+    let message = config.validate().unwrap_err().to_string();
+    assert!(
+        message.contains("ai_chat.tool_prompts.custom_workflow") && message.contains("占位符"),
+        "message={message}"
+    );
+    config.tool_prompts.custom_workflow = String::new();
+    config.tool_descriptions.custom_workflow = "含 {{commands}} 占位符".into();
+    let message = config.validate().unwrap_err().to_string();
+    assert!(
+        message.contains("ai_chat.tool_descriptions.custom_workflow"),
+        "message={message}"
+    );
+
+    // allow_custom_workflows 是纯开关，不参与校验。
+    let mut toggled = AiChatConfig::default();
+    toggled.allow_custom_workflows = false;
+    assert!(toggled.validate().is_ok());
+}
+
+#[test]
 fn custom_summary_prompt_substitutes_placeholders() {
     let mut config = AiChatConfig::default();
     config.summary_prompt = "旧：{{previous}}\n新：{{records}}".into();

@@ -500,11 +500,18 @@ impl AppServices {
                 // 个人记忆只属于提问者，大厅上下文是所有人在同一空间里共享的。
                 let hall = self.business.ai_chat_memory.hall_context(&actor)?;
                 let allowed = self.ai_chat_allowed_commands(parsed);
+                let workflow_audiences = self.ai_chat_workflow_audiences(parsed);
+                let workflows = if config.allow_custom_workflows {
+                    self.ai_chat_allowed_workflows(&workflow_audiences)
+                } else {
+                    Vec::new()
+                };
                 let prompt = ai_chat::build_prompt(&ai_chat::PromptInput {
                     config: &config,
                     question,
                     context: &context,
                     allowed_commands: &allowed,
+                    allowed_workflows: &workflows,
                     asker: actor_display.as_str(),
                     hall: &hall,
                     // 一轮取一次：工具循环内不重算，避免同一次提问前后时间不一致。
@@ -529,6 +536,9 @@ impl AppServices {
                 if config.allow_commands {
                     tools.extend(ai_chat::command_tools(&config));
                 }
+                if config.allow_custom_workflows {
+                    tools.extend(ai_chat::custom_workflow_tool(&config));
+                }
                 if speak_configured {
                     tools.push(ai_chat::speak_tool_for_model(
                         &tts_config.model,
@@ -552,11 +562,12 @@ impl AppServices {
                     .then(|| self.ai_chat_model_supports_vision(&main_model))
                     .unwrap_or(false);
                 let system_prompt = {
-                    let mut prompt = ai_chat::response_system_prompt_with_tools(
+                    let mut prompt = ai_chat::response_system_prompt_with_all_tools(
                         &config,
                         look_configured,
                         speak_configured,
                         config.allow_commands,
+                        config.allow_custom_workflows,
                     );
                     // 表情能力只通过 system prompt 告知；没有白名单就不提，
                     // 避免模型编造不存在的标签。
@@ -603,8 +614,9 @@ impl AppServices {
                             tools.clone(),
                             vision_image.clone(),
                         )?;
-                    let deadline = ai_deadline;
+                    let mut deadline = ai_deadline;
                     let mut executed = std::collections::HashSet::new();
+                    let mut workflow_used = false;
                     let mut spoken = std::collections::HashSet::new();
                     let mut looked = 0usize;
                     let mut looked_instructions = std::collections::HashSet::new();
@@ -784,6 +796,46 @@ impl AppServices {
                                         }
                                     }
                                 }
+                            } else if call.name == ai_chat::CUSTOM_WORKFLOW_TOOL {
+                                match ai_chat::parse_custom_workflow_arguments(&call.arguments) {
+                                    Err(_) => serde_json::json!({
+                                        "status":"rejected",
+                                        "reason":"自定义流程参数不符合工具 Schema"
+                                    }),
+                                    Ok(request) if workflow_used => serde_json::json!({
+                                        "status":"rejected",
+                                        "reason":"同一回答内最多调用一个自定义流程"
+                                    }),
+                                    Ok(request) => {
+                                        let outcome = self
+                                            .run_ai_chat_custom_workflow(
+                                                parsed,
+                                                &request.name,
+                                                request.args.as_deref().unwrap_or(""),
+                                                &workflow_audiences,
+                                                &config,
+                                            )
+                                            .unwrap_or_else(|error| {
+                                                log::warn!(
+                                                    "AI 自定义流程结果未确认（步骤：执行模型给出的自定义流程后等待回执），本次按「未知」回给模型；流程可能已经生效，玩家再发一次就会重复执行：{error:#}"
+                                                );
+                                                serde_json::json!({"status":"unknown","reason":"执行异常，不得重试或声称成功"})
+                                            });
+                                        let status = outcome.get("status").and_then(|v| v.as_str());
+                                        if matches!(
+                                            status,
+                                            Some("handled" | "cancelled" | "unknown")
+                                        ) {
+                                            workflow_used = true;
+                                            // 流程可能跑很久（等待按键/找图/确认窗口），
+                                            // 执行完之后必须给模型留出生成最终回复的时间，
+                                            // 否则会出现「流程跑了但玩家只收到 AI 暂不可用」。
+                                            deadline =
+                                                Instant::now() + self.business.ai_request_timeout;
+                                        }
+                                        outcome
+                                    }
+                                }
                             } else if call.name != ai_chat::COMMAND_TOOL {
                                 serde_json::json!({"status":"rejected","reason":"未知工具"})
                             } else if let Ok(execution) = ai_chat::parse_execution(&call.arguments)
@@ -948,20 +1000,56 @@ impl AppServices {
         }
     }
 
-    /// 当前提问者可以执行的命令名列表，注入提示词，避免模型给出越权命令。
-    fn ai_chat_allowed_commands(&self, parsed: &RoutedCommand) -> Vec<String> {
-        let catalog = crate::features::command_catalog::all_specs();
-        let mut names = Vec::new();
-        let snapshot = self.shared.live_configs.snapshot();
-        // 与路由期同一判定：有账号按 UID，否则按昵称；
-        // 身份命中**覆盖**，未命中退回来源下界。
-        let actor = crate::features::command_access::actor_permission_with_floor(
+    /// 提问者在命令权限体系里的档位（与路由期同一判定）。
+    fn ai_chat_actor_permission(
+        &self,
+        parsed: &RoutedCommand,
+    ) -> crate::features::command_access::CommandPermission {
+        crate::features::command_access::actor_permission_with_floor(
             self.shared
                 .live_configs
                 .identity
                 .role_of_sender(&parsed.username, parsed.account.as_ref()),
             parsed.authority,
-        );
+        )
+    }
+
+    /// 提问者可用的自定义流程开放范围。
+    ///
+    /// 口径（已与用户确认）：`message_types` 空/含 `blue` 的流程所有大厅成员可用；
+    /// 只含 `pink` 的流程仅好友及以上可用（「pink 流程不是好友不能触发」）。
+    /// `command_access` 对 `custom_workflow` 的默认 Admin 不套用，只有用户在
+    /// `command_access.overrides` 里显式写了 `custom_workflow` 策略时才额外遵守。
+    fn ai_chat_workflow_audiences(
+        &self,
+        parsed: &RoutedCommand,
+    ) -> Vec<crate::features::custom_workflow::WorkflowAudience> {
+        let actor = self.ai_chat_actor_permission(parsed);
+        let snapshot = self.shared.live_configs.snapshot();
+        ai_chat_workflow_audiences_for(
+            actor,
+            snapshot.command_access.overrides.get("custom_workflow"),
+        )
+    }
+
+    /// 把提问者当前可用的自定义流程整理成提示词尾部清单。
+    fn ai_chat_allowed_workflows(
+        &self,
+        audiences: &[crate::features::custom_workflow::WorkflowAudience],
+    ) -> Vec<String> {
+        if audiences.is_empty() {
+            return Vec::new();
+        }
+        let entries = self.business.custom_workflow.ai_catalog();
+        format_ai_workflow_catalog(&entries, audiences)
+    }
+
+    /// 当前提问者可以执行的命令名列表，注入提示词，避免模型给出越权命令。
+    fn ai_chat_allowed_commands(&self, parsed: &RoutedCommand) -> Vec<String> {
+        let catalog = crate::features::command_catalog::all_specs();
+        let mut names = Vec::new();
+        let snapshot = self.shared.live_configs.snapshot();
+        let actor = self.ai_chat_actor_permission(parsed);
         for spec in catalog {
             let id = if spec.prefix == crate::features::command::CommandPrefix::At {
                 crate::features::song_request::permission_id_for_command_name(spec.name)
@@ -1249,6 +1337,91 @@ impl AppServices {
         }
     }
 
+    /// 执行 AI 给出的自定义流程：直接走 `CustomWorkflowService::execute`，
+    /// 身份仍是提问者本人，但权限口径按流程的 `message_types`（见
+    /// [`Self::ai_chat_workflow_audiences`]）而非 `command_access` 的 Admin 默认。
+    fn run_ai_chat_custom_workflow(
+        &self,
+        parsed: &RoutedCommand,
+        name: &str,
+        args: &str,
+        audiences: &[crate::features::custom_workflow::WorkflowAudience],
+        config: &crate::features::ai_chat::AiChatConfig,
+    ) -> Result<serde_json::Value> {
+        use crate::features::custom_workflow::{CustomWorkflowInvocation, WorkflowCompletion};
+        if !config.allow_custom_workflows {
+            return Ok(serde_json::json!({"status":"rejected","reason":"自定义流程工具已关闭"}));
+        }
+        // 全局命令开关（@禁用）只挡未登记的大厅成员，与其它命令路径一致。
+        let role = self
+            .shared
+            .live_configs
+            .identity
+            .role_of_sender(&parsed.username, parsed.account.as_ref());
+        if !self.commands_enabled()?
+            && parsed.authority == CommandAuthority::HallMember
+            && role.is_none()
+        {
+            return Ok(serde_json::json!({"status":"rejected","reason":"全局命令开关已关闭"}));
+        }
+        let prepared = match self
+            .business
+            .custom_workflow
+            .ai_prepare(name, args, audiences)
+        {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                return Ok(serde_json::json!({
+                    "status":"rejected",
+                    "reason": format!("{}", error)
+                }));
+            }
+        };
+        let workflow_name = prepared.command.workflow.clone();
+        if let Err(error) =
+            self.log_executed_command(parsed, &format!("custom workflow {workflow_name}"))
+        {
+            log::warn!("AI 自定义流程执行日志写入失败（不影响流程执行）：{error:#}");
+        }
+        let user_command = if prepared.raw.trim_start().starts_with('@') {
+            prepared.raw.clone()
+        } else {
+            format!("@{}", prepared.raw)
+        };
+        let invocation = CustomWorkflowInvocation {
+            command: prepared.command.clone(),
+            username: parsed.username.clone(),
+            actor_display: self.mapped_actor_name(&parsed.username, parsed.account.as_ref()),
+            message_type: parsed.message_type.clone(),
+            user_command,
+        };
+        let service = self.business.custom_workflow.clone();
+        let capture = self.ui.chat_output.capture_replies();
+        let executed = service.execute(&invocation, &mut self.port());
+        let replies = capture.finish();
+        let mut receipt = match executed {
+            Ok(WorkflowCompletion::Completed) => serde_json::json!({
+                "status":"handled",
+                "reason":"自定义流程已执行完成，业务结果已确认。"
+            }),
+            Ok(WorkflowCompletion::Cancelled) => serde_json::json!({
+                "status":"cancelled",
+                "reason":"自定义流程未执行（确认超时或被跳过）。"
+            }),
+            Err(error) => {
+                log::warn!("AI 调用自定义流程「{workflow_name}」失败（可能已部分执行）：{error:#}");
+                serde_json::json!({
+                    "status":"unknown",
+                    "reason":"流程执行异常，不得重试或声称成功"
+                })
+            }
+        };
+        if !replies.is_empty() {
+            receipt["replies"] = serde_json::json!(replies);
+        }
+        Ok(receipt)
+    }
+
     /// 执行 AI 给出的命令：复用正常路由与执行链路，身份仍是提问者本人。
     fn run_ai_chat_command(
         &self,
@@ -1305,6 +1478,86 @@ impl AppServices {
         }
         Ok(receipt)
     }
+}
+
+/// 由权限档位与显式 `command_access` 策略算出提问者可用的流程开放范围。
+///
+/// `override_policy` 为 `None`（面板没显式写 `custom_workflow` 策略）时不套用
+/// 默认的 Admin 下限，只看提问者档位：所有大厅成员可用 `Everyone`，好友及以上
+/// 额外可用 `FriendOnly`（pink 流程）。
+fn ai_chat_workflow_audiences_for(
+    actor: crate::features::command_access::CommandPermission,
+    override_policy: Option<&crate::features::command_access::CommandPolicy>,
+) -> Vec<crate::features::custom_workflow::WorkflowAudience> {
+    use crate::features::command_access::CommandPermission;
+    use crate::features::custom_workflow::WorkflowAudience;
+    if let Some(policy) = override_policy
+        && !policy.allows(Some(actor))
+    {
+        return Vec::new();
+    }
+    let mut audiences = vec![WorkflowAudience::Everyone];
+    if actor >= CommandPermission::Friend {
+        audiences.push(WorkflowAudience::FriendOnly);
+    }
+    audiences
+}
+
+/// 把可用自定义流程整理成提示词尾部的多行清单。
+///
+/// 每行：`- 流程名：…｜说明：<描述>｜命令：a、b｜允许参数：是/否｜执行前需确认：是/否`。
+/// 用户填的 name/description 是不可信文本：先压成单行、去控制字符，再按长度上限
+/// 截断，避免超过预算或把换行带进提示词破坏段落结构。
+fn format_ai_workflow_catalog(
+    entries: &[crate::features::custom_workflow::AiWorkflowCatalogEntry],
+    audiences: &[crate::features::custom_workflow::WorkflowAudience],
+) -> Vec<String> {
+    const MAX_NAME_CHARS: usize = 24;
+    const MAX_DESCRIPTION_CHARS: usize = 60;
+    let clean = |text: &str, max: usize| -> String {
+        let single_line: String = text
+            .chars()
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
+        let trimmed = single_line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if trimmed.chars().count() <= max {
+            trimmed
+        } else {
+            format!("{}…", trimmed.chars().take(max).collect::<String>())
+        }
+    };
+    entries
+        .iter()
+        .filter(|entry| audiences.contains(&entry.audience))
+        .map(|entry| {
+            let name = clean(&entry.name, MAX_NAME_CHARS);
+            let description = clean(&entry.description, MAX_DESCRIPTION_CHARS);
+            let commands = entry
+                .commands
+                .iter()
+                .map(|command| clean(command.trim().trim_start_matches('@'), MAX_NAME_CHARS))
+                .filter(|command| !command.is_empty())
+                .collect::<Vec<_>>()
+                .join("、");
+            let commands = if commands.is_empty() {
+                "（无，仅可按流程名调用）".to_string()
+            } else {
+                commands
+            };
+            format!(
+                "- 流程名：{}｜说明：{}｜命令：{}｜允许参数：{}｜执行前需确认：{}",
+                name,
+                description,
+                commands,
+                if entry.allow_args { "是" } else { "否" },
+                if entry.confirm_before_run {
+                    "是"
+                } else {
+                    "否"
+                },
+            )
+        })
+        .collect()
 }
 
 /// 用提问者本人身份重建一条工具命令的信封。
@@ -2327,5 +2580,169 @@ mod tests {
         assert_eq!(parsed["items"][0], 1);
         assert_eq!(parsed["items"][1], "!");
         assert!(!stored.contains("板"), "备注串必须被整体删除");
+    }
+
+    // ---- 自定义流程：权限范围判定与提示词清单格式 ----
+
+    fn workflow_entry(
+        name: &str,
+        description: &str,
+        commands: &[&str],
+        allow_args: bool,
+        confirm_before_run: bool,
+        audience: crate::features::custom_workflow::WorkflowAudience,
+    ) -> crate::features::custom_workflow::AiWorkflowCatalogEntry {
+        crate::features::custom_workflow::AiWorkflowCatalogEntry {
+            name: name.to_string(),
+            description: description.to_string(),
+            commands: commands.iter().map(|c| c.to_string()).collect(),
+            allow_args,
+            confirm_before_run,
+            audience,
+        }
+    }
+
+    /// 权限口径（已与用户确认）：所有大厅成员可用 blue/空流程；好友及以上
+    /// 额外可用 pink 流程；`command_access.overrides` 未显式写 custom_workflow
+    /// 时不套用其默认 Admin 下限；显式写了就额外遵守。
+    #[test]
+    fn workflow_audiences_follow_message_types_and_only_honor_explicit_override() {
+        use crate::features::command_access::{CommandPermission, CommandPolicy};
+        use crate::features::custom_workflow::WorkflowAudience;
+
+        // 普通大厅成员：只有 Everyone（pink 流程不是好友不能触发）。
+        assert_eq!(
+            ai_chat_workflow_audiences_for(CommandPermission::User, None),
+            vec![WorkflowAudience::Everyone]
+        );
+        // 好友 / 管理员 / 主人：Everyone + FriendOnly。
+        for actor in [
+            CommandPermission::Friend,
+            CommandPermission::Admin,
+            CommandPermission::Owner,
+        ] {
+            assert_eq!(
+                ai_chat_workflow_audiences_for(actor, None),
+                vec![WorkflowAudience::Everyone, WorkflowAudience::FriendOnly],
+                "actor={actor:?}"
+            );
+        }
+
+        // 显式策略：允许时按原档位口径，不允许时全部禁用。
+        let admin_only = CommandPolicy {
+            enabled: true,
+            minimum_role: CommandPermission::Admin,
+        };
+        assert_eq!(
+            ai_chat_workflow_audiences_for(CommandPermission::Friend, Some(&admin_only)),
+            Vec::<WorkflowAudience>::new()
+        );
+        assert_eq!(
+            ai_chat_workflow_audiences_for(CommandPermission::Admin, Some(&admin_only)),
+            vec![WorkflowAudience::Everyone, WorkflowAudience::FriendOnly]
+        );
+        let disabled = CommandPolicy {
+            enabled: false,
+            minimum_role: CommandPermission::User,
+        };
+        assert!(
+            ai_chat_workflow_audiences_for(CommandPermission::Owner, Some(&disabled)).is_empty(),
+            "显式禁用 custom_workflow 时连主人也不可用"
+        );
+    }
+
+    /// 尾部清单：每行包含名称/说明/命令/参数/确认标记；按 audience 过滤；
+    /// 不可信文本折叠为单行并按长度截断。
+    #[test]
+    fn workflow_catalog_lists_only_allowed_audiences_and_sanitizes_text() {
+        use crate::features::custom_workflow::WorkflowAudience;
+
+        let entries = vec![
+            workflow_entry(
+                "大厅点歌",
+                "帮玩家点一首歌",
+                &["@点歌", "@song"],
+                true,
+                false,
+                WorkflowAudience::Everyone,
+            ),
+            workflow_entry(
+                "好友专属",
+                "只有好友能触发",
+                &["好友流程"],
+                false,
+                true,
+                WorkflowAudience::FriendOnly,
+            ),
+            workflow_entry(
+                "无命令流程",
+                "只能按流程名调用",
+                &[],
+                false,
+                false,
+                WorkflowAudience::Everyone,
+            ),
+        ];
+
+        // 普通成员只看到 Everyone 的两条。
+        let user = format_ai_workflow_catalog(&entries, &[WorkflowAudience::Everyone]);
+        assert_eq!(user.len(), 2, "{user:?}");
+        assert_eq!(
+            user[0],
+            "- 流程名：大厅点歌｜说明：帮玩家点一首歌｜命令：点歌、song｜允许参数：是｜执行前需确认：否"
+        );
+        assert_eq!(
+            user[1],
+            "- 流程名：无命令流程｜说明：只能按流程名调用｜命令：（无，仅可按流程名调用）｜允许参数：否｜执行前需确认：否"
+        );
+        assert!(!user.iter().any(|line| line.contains("好友专属")));
+
+        // 好友额外看到 FriendOnly。
+        let friend = format_ai_workflow_catalog(
+            &entries,
+            &[WorkflowAudience::Everyone, WorkflowAudience::FriendOnly],
+        );
+        assert_eq!(friend.len(), 3, "{friend:?}");
+        assert_eq!(
+            friend[1],
+            "- 流程名：好友专属｜说明：只有好友能触发｜命令：好友流程｜允许参数：否｜执行前需确认：是"
+        );
+
+        // 空范围不产出任何行（显式禁用时提示词尾部会渲染成空占位）。
+        assert!(format_ai_workflow_catalog(&entries, &[]).is_empty());
+
+        // 不可信文本：控制字符/换行折叠成空格，超长截断并加省略号。
+        let long_name = "名".repeat(30);
+        let long_description = format!("第一行\n第二行\t{}", "说".repeat(80));
+        let hostile = vec![workflow_entry(
+            &long_name,
+            &long_description,
+            &["  @点歌\u{7} "],
+            false,
+            false,
+            WorkflowAudience::Everyone,
+        )];
+        let lines = format_ai_workflow_catalog(&hostile, &[WorkflowAudience::Everyone]);
+        let line = &lines[0];
+        assert!(!line.contains('\n') && !line.contains('\t') && !line.contains('\u{7}'));
+        let name_part = line
+            .strip_prefix("- 流程名：")
+            .and_then(|rest| rest.split("｜说明：").next())
+            .unwrap();
+        assert_eq!(name_part, format!("{}…", "名".repeat(24)));
+        let description_part = line
+            .split("｜说明：")
+            .nth(1)
+            .and_then(|rest| rest.split("｜命令：").next())
+            .unwrap();
+        assert!(
+            description_part.ends_with('…'),
+            "超长说明必须截断：{description_part}"
+        );
+        assert!(
+            description_part.starts_with("第一行 第二行 说说"),
+            "换行/制表符折叠为空格：{description_part}"
+        );
+        assert!(line.contains("｜命令：点歌｜"), "{line}");
     }
 }

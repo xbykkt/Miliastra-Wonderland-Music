@@ -54,9 +54,15 @@ pub(crate) fn render_chat_preview(
         && config.tts.trigger_scope == crate::features::tts::TtsTriggerScope::AiChat
         && !config.tts.api_key.trim().is_empty();
     let command_enabled = chat.allow_commands;
+    let workflow_enabled = chat.allow_custom_workflows;
 
-    let mut system_parts =
-        ai_chat::response_system_prompt_parts(chat, look_enabled, speak_enabled, command_enabled);
+    let mut system_parts = ai_chat::response_system_prompt_parts_with_workflow(
+        chat,
+        look_enabled,
+        speak_enabled,
+        command_enabled,
+        workflow_enabled,
+    );
     if config.emoji.ai_enabled && !config.emoji.ai_allowed.is_empty() {
         let catalog = crate::features::emoji::ai_prompt_catalog(&config.emoji.ai_allowed);
         system_parts.push(PromptBlock {
@@ -86,6 +92,7 @@ pub(crate) fn render_chat_preview(
         ),
     };
     let allowed_commands: Vec<String> = Vec::new();
+    let allowed_workflows: Vec<String> = Vec::new();
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
@@ -95,6 +102,7 @@ pub(crate) fn render_chat_preview(
         question,
         context: &context,
         allowed_commands: &allowed_commands,
+        allowed_workflows: &allowed_workflows,
         asker: asker_display,
         hall: &hall,
         now_unix,
@@ -103,6 +111,9 @@ pub(crate) fn render_chat_preview(
     let mut tools: Vec<&str> = Vec::new();
     if command_enabled {
         tools.push("execute_game_command");
+    }
+    if workflow_enabled {
+        tools.push("run_custom_workflow");
     }
     if speak_enabled {
         tools.push("speak");
@@ -167,8 +178,13 @@ mod tests {
         let speak = config.tts.enabled
             && config.tts.trigger_scope == crate::features::tts::TtsTriggerScope::AiChat
             && !config.tts.api_key.trim().is_empty();
-        let expected =
-            ai_chat::response_system_prompt_with_tools(chat, look, speak, chat.allow_commands);
+        let expected = ai_chat::response_system_prompt_with_all_tools(
+            chat,
+            look,
+            speak,
+            chat.allow_commands,
+            chat.allow_custom_workflows,
+        );
         let payload = render_chat_preview(&config, None, "预览玩家", "预览玩家", "问题").unwrap();
         let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
         assert_eq!(value["system"].as_str().unwrap(), expected);

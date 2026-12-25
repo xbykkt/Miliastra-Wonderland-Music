@@ -268,3 +268,172 @@ fn speak_tool_schema_and_argument_parser_are_strict() {
     assert!(parse_speak_arguments(r#"{"text":"a\nb"}"#).is_err());
     assert!(parse_speak_arguments("not json").is_err());
 }
+
+#[test]
+fn custom_workflow_tool_schema_is_stable_and_identity_free() {
+    let tools = custom_workflow_tool(&AiChatConfig::default());
+    assert_eq!(tools.len(), 1);
+    let tool = &tools[0];
+    assert_eq!(tool["function"]["name"], CUSTOM_WORKFLOW_TOOL);
+    assert_eq!(
+        tool["function"]["strict"], false,
+        "args 可选，不能配 strict:true"
+    );
+    let parameters = &tool["function"]["parameters"];
+    assert_eq!(parameters["additionalProperties"], false);
+    let required = parameters["required"].as_array().unwrap();
+    assert_eq!(required, &vec![serde_json::json!("name")]);
+    let properties = parameters["properties"].as_object().unwrap();
+    assert_eq!(properties.len(), 2);
+    assert_eq!(properties["name"]["maxLength"], 60);
+    assert_eq!(properties["name"]["minLength"], 1);
+    assert_eq!(properties["args"]["maxLength"], 100);
+    // 稳定前缀：schema 与 description 都不得内嵌某个玩家可用的流程清单。
+    // 描述里可以引用清单标题（固定文案），但不能出现清单条目或具体流程名。
+    let description = tool["function"]["description"].as_str().unwrap();
+    for needle in ["流程名：", "- 流程名：", "点歌", "hold-w"] {
+        assert!(
+            !description.contains(needle),
+            "工具描述不得内嵌流程清单（{needle}）：{description}"
+        );
+    }
+    assert_eq!(
+        serde_json::to_string(&custom_workflow_tool(&AiChatConfig::default())).unwrap(),
+        serde_json::to_string(&tools).unwrap(),
+        "同一配置下工具 schema 必须逐字节稳定"
+    );
+    // 与命令工具分开：两个工具各自独立。
+    let command = command_tools(&AiChatConfig::default());
+    assert_ne!(command[0]["function"]["name"], CUSTOM_WORKFLOW_TOOL);
+    assert_ne!(
+        command[0]["function"]["description"],
+        tool["function"]["description"]
+    );
+}
+
+#[test]
+fn custom_workflow_argument_parser_rejects_invalid_input() {
+    let parsed = parse_custom_workflow_arguments(r#"{"name":"  点歌流程  "}"#).unwrap();
+    assert_eq!(parsed.name, "点歌流程");
+    assert_eq!(parsed.args, None);
+
+    let parsed = parse_custom_workflow_arguments(r#"{"name":"流程","args":"  晴天  "}"#).unwrap();
+    assert_eq!(parsed.name, "流程");
+    assert_eq!(parsed.args.as_deref(), Some("晴天"));
+
+    // 空参数归并为 None，执行侧才能按「没传参数」处理。
+    let parsed = parse_custom_workflow_arguments(r#"{"name":"流程","args":"   "}"#).unwrap();
+    assert_eq!(parsed.args, None);
+    let parsed = parse_custom_workflow_arguments(r#"{"name":"流程","args":null}"#).unwrap();
+    assert_eq!(parsed.args, None);
+
+    for raw in [
+        r#"{}"#,
+        r#"{"name":""}"#,
+        r#"{"name":"   "}"#,
+        r#"{"name":null}"#,
+        r#"{"name":"流程","extra":1}"#,
+        r#"{"name":"流程\n第二行"}"#,
+        r#"{"name":"流\u2028程"}"#,
+        r#"{"name":"流程","args":"参\n数"}"#,
+        r#"{"name":"流程","args":"参\u0007数"}"#,
+    ] {
+        assert!(
+            parse_custom_workflow_arguments(raw).is_err(),
+            "accepted invalid: {raw}"
+        );
+    }
+    let too_long_name = serde_json::json!({"name": "字".repeat(61)}).to_string();
+    assert!(parse_custom_workflow_arguments(&too_long_name).is_err());
+    let too_long_args = serde_json::json!({"name": "流程", "args": "字".repeat(101)}).to_string();
+    assert!(parse_custom_workflow_arguments(&too_long_args).is_err());
+    let ok_name = serde_json::json!({"name": "字".repeat(60)}).to_string();
+    assert!(parse_custom_workflow_arguments(&ok_name).is_ok());
+    let ok_args = serde_json::json!({"name": "流程", "args": "字".repeat(100)}).to_string();
+    assert!(parse_custom_workflow_arguments(&ok_args).is_ok());
+}
+
+#[test]
+fn custom_workflow_tool_prompt_is_injected_independently_from_command_prompt() {
+    let config = config();
+    // 默认不带自定义流程工具时，两个工具提示词都不出现。
+    let none = response_system_prompt_with_tools(&config, false, false, false);
+    assert!(!none.contains("run_custom_workflow："));
+    assert!(!none.contains("execute_game_command："));
+
+    // 只开命令工具：不出现流程提示词。
+    let command_only = response_system_prompt_with_tools(&config, false, false, true);
+    assert!(command_only.contains("execute_game_command："));
+    assert!(!command_only.contains("run_custom_workflow："));
+
+    // 只开流程工具：不出现命令提示词。
+    let workflow_only = response_system_prompt_with_all_tools(&config, false, false, false, true);
+    assert!(workflow_only.contains("run_custom_workflow："));
+    assert!(workflow_only.contains("这位玩家当前可用的自定义流程"));
+    assert!(workflow_only.contains("allow_args=true"));
+    assert!(workflow_only.contains("cancelled"));
+    assert!(workflow_only.contains("unknown"));
+    assert!(!workflow_only.contains("execute_game_command："));
+
+    // 两个都开：彼此独立，互不覆盖。
+    let both = response_system_prompt_with_all_tools(&config, false, false, true, true);
+    assert!(both.contains("execute_game_command："));
+    assert!(both.contains("run_custom_workflow："));
+
+    // 自定义流程提示词可单独覆盖，不影响命令提示词；空值回退内置默认。
+    let mut custom = config.clone();
+    custom.tool_prompts.custom_workflow = "CUSTOM_WORKFLOW_PROMPT".to_string();
+    let rendered = response_system_prompt_with_all_tools(&custom, false, false, true, true);
+    assert!(rendered.contains("CUSTOM_WORKFLOW_PROMPT"));
+    assert!(!rendered.contains("run_custom_workflow："));
+    assert!(rendered.contains("execute_game_command："));
+    assert!(rendered.contains(&default_command_tool_prompt()));
+
+    custom.tool_prompts.custom_workflow = "   ".to_string();
+    let fallback = response_system_prompt_with_all_tools(&custom, false, false, false, true);
+    assert!(fallback.contains("run_custom_workflow："));
+    assert!(fallback.contains(&default_custom_workflow_tool_prompt()));
+
+    // 自定义命令提示词同样不覆盖流程提示词。
+    let mut command_custom = config.clone();
+    command_custom.tool_prompts.command = "CUSTOM_COMMAND_PROMPT".to_string();
+    let rendered = response_system_prompt_with_all_tools(&command_custom, false, false, true, true);
+    assert!(rendered.contains("CUSTOM_COMMAND_PROMPT"));
+    assert!(rendered.contains("run_custom_workflow："));
+    assert!(rendered.contains(&default_custom_workflow_tool_prompt()));
+}
+
+#[test]
+fn custom_workflow_tool_description_is_configurable_and_falls_back() {
+    let mut config = AiChatConfig::default();
+    config.tool_descriptions.custom_workflow = "自定义流程短描述".into();
+    let tool = custom_workflow_tool(&config);
+    assert_eq!(tool[0]["function"]["description"], "自定义流程短描述");
+
+    config.tool_descriptions.custom_workflow = "   ".into();
+    let fallback = custom_workflow_tool(&config);
+    let description = fallback[0]["function"]["description"].as_str().unwrap();
+    assert!(
+        description.contains("这位玩家当前可用的自定义流程"),
+        "空值必须回退内置默认描述：{description}"
+    );
+
+    // 旧配置缺少 custom_workflow 提示词/描述时按内置默认补齐，不报错。
+    let mut value = serde_json::to_value(AiChatConfig::default()).unwrap();
+    let prompts = value["tool_prompts"].as_object_mut().unwrap();
+    prompts.remove("custom_workflow");
+    let descriptions = value["tool_descriptions"].as_object_mut().unwrap();
+    descriptions.remove("custom_workflow");
+    let parsed: AiChatConfig = serde_json::from_value(value).unwrap();
+    assert_eq!(
+        parsed.tool_prompts.custom_workflow,
+        default_custom_workflow_tool_prompt()
+    );
+    assert_eq!(parsed.tool_descriptions.custom_workflow, "");
+    assert!(parsed.allow_custom_workflows, "缺省默认允许自定义流程");
+    // 保存时字段仍在（不能因为缺省被静默省略）。
+    let saved = serde_json::to_value(&parsed).unwrap();
+    assert!(saved["tool_prompts"]["custom_workflow"].is_string());
+    assert!(saved["tool_descriptions"]["custom_workflow"].is_string());
+    assert_eq!(saved["allow_custom_workflows"], true);
+}

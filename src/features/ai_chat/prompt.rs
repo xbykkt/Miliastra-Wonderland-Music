@@ -12,8 +12,8 @@ use crate::text::MAX_CHAT_WIDTH;
 use super::config::{
     ACTION_PROTOCOL, AiChatConfig, HallSpeakerRole, IDENTITY_PROTOCOL, MEMORY_PROTOCOL,
     REPLY_PROTOCOL, TIME_PROTOCOL, TOOL_PROTOCOL, default_answer_prompt,
-    default_command_tool_prompt, default_look_tool_prompt, default_speak_tool_prompt,
-    default_system_prompt,
+    default_command_tool_prompt, default_custom_workflow_tool_prompt, default_look_tool_prompt,
+    default_speak_tool_prompt, default_system_prompt,
 };
 use super::memory::{ChatContext, HallContext, StoredTurn, asker_prefix, estimate_tokens};
 
@@ -23,6 +23,8 @@ pub(crate) struct PromptInput<'a> {
     pub(crate) question: &'a str,
     pub(crate) context: &'a ChatContext,
     pub(crate) allowed_commands: &'a [String],
+    /// 这位提问者当前可用的自定义流程条目（已按 `message_types` 与身份过滤）。
+    pub(crate) allowed_workflows: &'a [String],
     /// 提问人。大厅里同时在场的玩家很多，模型必须知道在跟谁说话。
     pub(crate) asker: &'a str,
     /// 大厅共享记忆（所有人最近说的 + 滚动摘要）。
@@ -73,6 +75,14 @@ pub(crate) fn build_prompt(input: &PromptInput<'_>) -> String {
         "（命令功能是存在的，只是这位玩家当前没有权限使用；不要说「没有这个功能」）".to_string()
     } else {
         input.allowed_commands.join("、")
+    };
+    // 自定义流程清单逐轮写在尾部：每轮可能随热更新/提问者权限变化，
+    // 属于「每轮变化的内容」，不能进 system 前缀。清单本身已经过权限过滤，
+    // 模型看不到无权的 prompt 流程，执行前仍会按当前配置与身份复核一次。
+    let workflows = if input.allowed_workflows.is_empty() {
+        "（这位玩家当前没有可用的自定义流程；不要编造流程名或声称执行了流程）".to_string()
+    } else {
+        input.allowed_workflows.join("\n")
     };
     let asker = if input.asker.trim().is_empty() {
         "（未知）".to_string()
@@ -171,6 +181,7 @@ pub(crate) fn build_prompt(input: &PromptInput<'_>) -> String {
          本轮说话人：{asker}。只回答这个人，只使用这个人的事实。\n\
          最近用过的开场动作（含大厅其他人的回复）：{recent_actions}\n\
          这位玩家当前可用的命令：{commands}\n\
+         这位玩家当前可用的自定义流程：\n{workflows}\n\
          {question_line}"
     )
 }
@@ -350,6 +361,23 @@ pub(crate) fn response_system_prompt_parts(
     speak_enabled: bool,
     command_enabled: bool,
 ) -> Vec<PromptBlock> {
+    response_system_prompt_parts_with_workflow(
+        config,
+        look_enabled,
+        speak_enabled,
+        command_enabled,
+        false,
+    )
+}
+
+/// 与 [`response_system_prompt_parts`] 相同，额外决定是否注入自定义流程工具提示词。
+pub(crate) fn response_system_prompt_parts_with_workflow(
+    config: &AiChatConfig,
+    look_enabled: bool,
+    speak_enabled: bool,
+    command_enabled: bool,
+    workflow_enabled: bool,
+) -> Vec<PromptBlock> {
     let persona = if config.system_prompt.trim().is_empty() {
         default_system_prompt()
     } else {
@@ -432,6 +460,14 @@ pub(crate) fn response_system_prompt_parts(
             &config.tool_prompts.command,
             "default_command_tool_prompt",
         ),
+        (
+            workflow_enabled,
+            "自定义流程工具提示词",
+            "ai_chat.tool_prompts.custom_workflow",
+            "default_custom_workflow_tool_prompt",
+            &config.tool_prompts.custom_workflow,
+            "default_custom_workflow_tool_prompt",
+        ),
     ] {
         if !enabled {
             continue;
@@ -439,6 +475,7 @@ pub(crate) fn response_system_prompt_parts(
         let default_text = match code_name {
             "default_look_tool_prompt" => default_look_tool_prompt(),
             "default_speak_tool_prompt" => default_speak_tool_prompt(),
+            "default_custom_workflow_tool_prompt" => default_custom_workflow_tool_prompt(),
             _ => default_command_tool_prompt(),
         };
         let custom = custom.trim();
@@ -467,11 +504,34 @@ pub(crate) fn response_system_prompt_with_tools(
     speak_enabled: bool,
     command_enabled: bool,
 ) -> String {
-    response_system_prompt_parts(config, look_enabled, speak_enabled, command_enabled)
-        .into_iter()
-        .map(|block| block.text)
-        .collect::<Vec<_>>()
-        .join("\n")
+    response_system_prompt_with_all_tools(
+        config,
+        look_enabled,
+        speak_enabled,
+        command_enabled,
+        false,
+    )
+}
+
+/// 含自定义流程工具提示词的全部工具版 system 拼装。
+pub(crate) fn response_system_prompt_with_all_tools(
+    config: &AiChatConfig,
+    look_enabled: bool,
+    speak_enabled: bool,
+    command_enabled: bool,
+    workflow_enabled: bool,
+) -> String {
+    response_system_prompt_parts_with_workflow(
+        config,
+        look_enabled,
+        speak_enabled,
+        command_enabled,
+        workflow_enabled,
+    )
+    .into_iter()
+    .map(|block| block.text)
+    .collect::<Vec<_>>()
+    .join("\n")
 }
 
 /// 只给 look 视觉子请求使用的备注↔昵称对照；空表返回 None。

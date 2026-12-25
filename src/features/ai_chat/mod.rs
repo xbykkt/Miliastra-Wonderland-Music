@@ -15,7 +15,7 @@
 //! - `vision`：识图配置、内存 JPEG 编码与「这轮要不要带图」的判据；
 //! - `memory`：记忆存储（原文/事实/摘要/大厅行）、压缩、遗忘与事实抽取提示词；
 //! - `prompt`：system 提示词拼装、用户消息尾部、历史注入与回复渲染；
-//! - `tools`：AI 工具声明（`execute_game_command` / `look` / `speak`）与参数校验；
+//! - `tools`：AI 工具声明（`execute_game_command` / `run_custom_workflow` / `look` / `speak`）与参数校验；
 //! - `service`：触发冷却闸门 `TriggerGate`。
 //!
 //! 依赖方向是单向的：`budget` → `config`/`vision`/`memory`/`prompt`/`tools` →
@@ -80,6 +80,7 @@ pub(crate) use prompt::{
     AiChatAnswer, AiChatReply, MAX_ANSWER_WIDTH, PromptBlock, PromptBlockKind, PromptInput,
     build_prompt, conversation_history, format_ai_name_pairs, injected_conversation_history,
     parse_reply, render_reply, response_system_prompt, response_system_prompt_parts,
+    response_system_prompt_parts_with_workflow, response_system_prompt_with_all_tools,
     response_system_prompt_with_tools, sanitize_action, sanitize_answer,
 };
 
@@ -88,8 +89,9 @@ pub(crate) use service::TriggerGate;
 
 /// 工具 schema、参数解析与工具提示词。
 pub(crate) use tools::{
-    AiChatExecution, COMMAND_TOOL, LOOK_TOOL, MAX_TOOL_ROUNDS, SPEAK_TOOL,
-    VISION_NAVIGATION_TIMEOUT_MS, command_tools, look_system_prompt, look_tool, parse_execution,
+    AiChatCustomWorkflowCall, AiChatExecution, COMMAND_TOOL, CUSTOM_WORKFLOW_TOOL, LOOK_TOOL,
+    MAX_TOOL_ROUNDS, SPEAK_TOOL, VISION_NAVIGATION_TIMEOUT_MS, command_tools, custom_workflow_tool,
+    look_system_prompt, look_tool, parse_custom_workflow_arguments, parse_execution,
     parse_look_arguments, parse_speak_arguments, parse_speak_arguments_for_model,
     speak_tool_for_model,
 };

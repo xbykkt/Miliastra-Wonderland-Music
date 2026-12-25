@@ -110,6 +110,8 @@ pub struct AiChatToolDescriptions {
     pub look: String,
     pub speak: String,
     pub command: String,
+    /// `run_custom_workflow` 工具的短描述；空值回退内置默认。
+    pub custom_workflow: String,
 }
 
 impl Default for AiChatToolDescriptions {
@@ -118,6 +120,7 @@ impl Default for AiChatToolDescriptions {
             look: String::new(),
             speak: String::new(),
             command: String::new(),
+            custom_workflow: String::new(),
         }
     }
 }
@@ -168,6 +171,12 @@ pub struct AiChatConfig {
     /// 是否允许 AI 在自己的回答里带命令，由程序按提问者权限执行。
     #[serde(default = "default_true")]
     pub allow_commands: bool,
+    /// 是否允许 AI 调用用户自定义流程（`custom_workflows`）。
+    ///
+    /// 工具是否暴露只由这一项决定（与 `allow_commands` 一致），不按玩家或流程
+    /// 列表增删工具，避免破坏 tools 数组的稳定前缀缓存。
+    #[serde(default = "default_true")]
+    pub allow_custom_workflows: bool,
     /// 可选专用模型；留空沿用 `ai.model`。
     #[serde(default)]
     pub model: String,
@@ -222,6 +231,9 @@ pub struct AiChatToolPrompts {
     pub speak: String,
     #[serde(default = "default_command_tool_prompt")]
     pub command: String,
+    /// 自定义流程工具提示词；与 `command` 分开，互不影响。
+    #[serde(default = "default_custom_workflow_tool_prompt")]
+    pub custom_workflow: String,
 }
 
 impl Default for AiChatToolPrompts {
@@ -230,6 +242,7 @@ impl Default for AiChatToolPrompts {
             look: default_look_tool_prompt(),
             speak: default_speak_tool_prompt(),
             command: default_command_tool_prompt(),
+            custom_workflow: default_custom_workflow_tool_prompt(),
         }
     }
 }
@@ -388,6 +401,7 @@ impl Default for AiChatConfig {
             bot_token_budget: BOT_TOKEN_BUDGET,
             cooldown_seconds: DEFAULT_COOLDOWN_SECONDS,
             allow_commands: true,
+            allow_custom_workflows: true,
             model: String::new(),
             reasoning: Default::default(),
             max_tokens: default_max_tokens(),
@@ -488,6 +502,14 @@ impl AiChatConfig {
             (
                 "ai_chat.tool_descriptions.command",
                 &self.tool_descriptions.command,
+            ),
+            (
+                "ai_chat.tool_descriptions.custom_workflow",
+                &self.tool_descriptions.custom_workflow,
+            ),
+            (
+                "ai_chat.tool_prompts.custom_workflow",
+                &self.tool_prompts.custom_workflow,
             ),
             ("ai_chat.summary_prompt", &self.summary_prompt),
             ("ai_chat.vision_prompt", &self.vision_prompt),
@@ -820,6 +842,15 @@ pub(crate) fn default_speak_tool_prompt() -> String {
 
 pub(crate) fn default_command_tool_prompt() -> String {
     "execute_game_command：当用户明确要执行游戏操作且命令在可用列表里时调用。command 必须是完整单行命令，如 @点歌晴天；不要编造列表外命令。handled 要读 replies 判断业务结果，rejected/unknown 不得声称成功；相同命令不重复。回执 status=handled 表示命令已执行完成，必须按 replies 的实际内容回答，不要用「能不能成功看平台反馈」「你自己去查」这类免责或推诿说法；replies 说没找到/权限不足/队列已满就如实说明，不要谎称成功。".to_string()
+}
+
+/// 自定义流程工具的长提示词（进 system）。
+///
+/// 与命令工具分开：流程来自用户配置，名字往往不足以说明用途；这里说清
+/// 「以末尾清单为准、只调清单里的流程、回执怎么读」，与 `tool_prompts.command`
+/// 互不影响。
+pub(crate) fn default_custom_workflow_tool_prompt() -> String {
+    "run_custom_workflow：当用户明确要执行某个已配置的自定义流程（按键/点击/发消息/邀请等）且该流程出现在用户消息末尾「这位玩家当前可用的自定义流程」清单里时调用。name 填清单里的流程名或其命令词；allow_args=true 的流程可把用户原文里的补充内容填进 args，否则不要传。只调用清单里列出的流程，不要编造或猜测未列出的流程；同一回答内只调用一个流程、不得重复。回执 status=handled 表示流程已完成，按 replies 的实际内容回答；cancelled 表示确认超时或被跳过、流程未执行；rejected 表示无权或参数不符，不得声称成功；unknown 表示结果未确认，不得重试或声称成功。不要用「能不能成功看平台反馈」「你自己去查」这类推诿说法。".to_string()
 }
 
 /// 压缩提示词：把溢出原文与旧摘要合成新摘要。

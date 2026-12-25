@@ -1,4 +1,4 @@
-//! AI 工具声明与参数校验：`execute_game_command`、`look`、`speak`。
+//! AI 工具声明与参数校验：`execute_game_command`、`run_custom_workflow`、`look`、`speak`。
 //!
 //! 工具 schema 属于请求的**稳定前缀**：不得内嵌任何具体玩家/回合相关内容，
 //! 否则每换一个人（或每次权限变化）前缀缓存就整体失效。
@@ -357,4 +357,82 @@ pub(crate) fn command_tools(config: &AiChatConfig) -> Vec<serde_json::Value> {
             }
         }
     })]
+}
+
+/// 自定义流程工具名；与 `execute_game_command` 分开，提示词也各自独立。
+pub(crate) const CUSTOM_WORKFLOW_TOOL: &str = "run_custom_workflow";
+
+/// `run_custom_workflow` 工具参数（模型输出，按不可信输入校验）。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AiChatCustomWorkflowCall {
+    pub name: String,
+    #[serde(default)]
+    pub args: Option<String>,
+}
+
+/// `run_custom_workflow` 工具 schema。
+///
+/// 与 `execute_game_command` 相同，schema 必须与玩家身份/流程清单无关：
+/// 可用流程在 `build_prompt` 尾部逐轮给出，权限与参数复核始终在执行前做。
+const DEFAULT_CUSTOM_WORKFLOW_TOOL_DESCRIPTION: &str = "以当前提问者身份执行一个已配置的自定义流程。可用流程以用户消息末尾「这位玩家当前可用的自定义流程」为准，只能使用其中列出的流程；name 填流程名或命令词，允许参数的流程才可传 args。回执 status=handled 表示流程已执行完成；cancelled 表示确认超时或被跳过、流程未执行；rejected/unknown 不得声称成功。";
+
+pub(crate) fn custom_workflow_tool(config: &AiChatConfig) -> Vec<serde_json::Value> {
+    let description = configured_tool_prompt(
+        &config.tool_descriptions.custom_workflow,
+        DEFAULT_CUSTOM_WORKFLOW_TOOL_DESCRIPTION,
+    );
+    vec![serde_json::json!({
+        "type": "function",
+        "function": {
+            "name": CUSTOM_WORKFLOW_TOOL,
+            "description": description,
+            // args 可选，strict:true 会要求 required 覆盖所有字段，这里保持关闭。
+            "strict": false,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "自定义流程名或其命令词，必须来自用户消息末尾的可用流程清单",
+                        "minLength": 1,
+                        "maxLength": 60
+                    },
+                    "args": {
+                        "type": "string",
+                        "description": "传给允许参数的流程的参数原文；流程不允许参数时省略",
+                        "maxLength": 100
+                    }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }
+        }
+    })]
+}
+
+/// 解析并校验 `run_custom_workflow` 的参数。
+///
+/// 模型输出是不可信输入：流程名与参数都必须是单行、无控制字符；
+/// 长度与「是否允许参数」由执行侧结合流程配置再复核一次。
+pub(crate) fn parse_custom_workflow_arguments(raw: &str) -> Result<AiChatCustomWorkflowCall> {
+    let mut call: AiChatCustomWorkflowCall = serde_json::from_str(raw)?;
+    let has_control = |text: &str| {
+        text.chars()
+            .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+    };
+    call.name = call.name.trim().to_string();
+    if call.name.is_empty() || call.name.chars().count() > 60 || has_control(&call.name) {
+        anyhow::bail!("自定义流程 name 不合法");
+    }
+    if let Some(args) = call.args.as_mut() {
+        *args = args.trim().to_string();
+        if args.chars().count() > 100 || has_control(args) {
+            anyhow::bail!("自定义流程 args 不合法");
+        }
+        if args.is_empty() {
+            call.args = None;
+        }
+    }
+    Ok(call)
 }

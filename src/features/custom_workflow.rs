@@ -283,6 +283,12 @@ fn supported_step_type(step_type: &str) -> bool {
 pub struct CustomWorkflowDefinition {
     pub enabled: bool,
     pub name: String,
+    /// 给 AI 聊天看的用途说明；空时退回 `name`。
+    ///
+    /// `name` 往往是用户自定义的简称（如「hold-w」「大厅萝卜直接回复在的」），
+    /// 不足以让模型判断什么时候该用；描述与名字分开可保持既有配置完全兼容。
+    #[serde(default)]
+    pub description: String,
     pub commands: Vec<String>,
     pub allow_args: bool,
     pub message_types: Vec<String>,
@@ -368,6 +374,27 @@ pub struct CustomWorkflowSummary {
     pub commands: Vec<String>,
     pub allow_args: bool,
     pub confirm_before_run: bool,
+}
+
+/// 流程对 AI 聊天提问者的开放范围；由 `message_types` 决定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkflowAudience {
+    /// 所有大厅成员可用：`message_types` 为空或包含 `blue`。
+    Everyone,
+    /// 仅好友及以上可用：`message_types` 只声明了 `pink`。
+    FriendOnly,
+}
+
+/// 给 AI 聊天拼进提示词的流程条目（只取启用中的流程）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AiWorkflowCatalogEntry {
+    pub name: String,
+    /// 用于提示词的说明：`description` 非空用描述，否则退回 `name`。
+    pub description: String,
+    pub commands: Vec<String>,
+    pub allow_args: bool,
+    pub confirm_before_run: bool,
+    pub audience: WorkflowAudience,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -488,6 +515,100 @@ impl CustomWorkflowService {
                 })
             })
             .collect()
+    }
+
+    /// AI 聊天用：列出启用中的流程及其对提问者的开放范围。
+    ///
+    /// `message_types` 的语义沿用聊天触发：空=不限，`blue`=大厅（大家都能用），
+    /// `pink`=仅好友私聊；因此只声明 `pink` 的流程标记为 [`WorkflowAudience::FriendOnly`]。
+    /// 同时声明 `blue` 与 `pink` 的按最宽松的 `Everyone` 处理。
+    pub fn ai_catalog(&self) -> Vec<AiWorkflowCatalogEntry> {
+        let config = self.config();
+        if !config.enabled {
+            return Vec::new();
+        }
+        config
+            .workflows
+            .iter()
+            .filter(|workflow| workflow.enabled)
+            .filter_map(|workflow| {
+                let name = if workflow.name.trim().is_empty() {
+                    workflow.commands.first()?.trim().to_string()
+                } else {
+                    workflow.name.trim().to_string()
+                };
+                if name.is_empty() {
+                    return None;
+                }
+                let description = workflow.description.trim();
+                let description = if description.is_empty() {
+                    name.clone()
+                } else {
+                    description.to_string()
+                };
+                let audience = workflow_audience(workflow)?;
+                Some(AiWorkflowCatalogEntry {
+                    name,
+                    description,
+                    commands: workflow.commands.clone(),
+                    allow_args: workflow.allow_args,
+                    confirm_before_run: workflow.confirm_before_run,
+                    audience,
+                })
+            })
+            .collect()
+    }
+
+    /// AI 聊天用：按流程名或命令词解析并校验一次调用。
+    ///
+    /// `allowed` 由调用方按提问者身份算出，这里同时复核流程的开放范围，
+    /// 防止模型绕过尾部清单去调用仅好友/未启用的流程。
+    pub fn ai_prepare(
+        &self,
+        target: &str,
+        args: &str,
+        allowed: &[WorkflowAudience],
+    ) -> Result<CustomWorkflowMatch> {
+        let config = self.config();
+        if !config.enabled {
+            bail!("自定义工作流未启用");
+        }
+        let target = target.trim();
+        if target.is_empty() {
+            bail!("流程名不能为空");
+        }
+        let args = args.trim();
+        let workflow =
+            find_workflow(&config, target).ok_or_else(|| anyhow!("自定义工作流不存在或未启用"))?;
+        if workflow.steps.is_empty() {
+            bail!("自定义工作流没有步骤");
+        }
+        let audience =
+            workflow_audience(workflow).ok_or_else(|| anyhow!("该自定义流程不支持当前消息来源"))?;
+        if !allowed.contains(&audience) {
+            bail!("当前提问者无权使用该自定义流程");
+        }
+        if !workflow.allow_args && !args.is_empty() {
+            bail!("该自定义工作流不允许参数");
+        }
+        let command_name = workflow
+            .commands
+            .first()
+            .map(|command| command.trim().trim_start_matches('@'))
+            .filter(|command| !command.is_empty())
+            .unwrap_or(target)
+            .to_string();
+        let workflow_name = workflow_name(workflow, &command_name);
+        let raw = joined_command(&command_name, args);
+        Ok(FeatureCommandMatch::new(
+            command_name.clone(),
+            raw,
+            CustomWorkflowCommand {
+                name: command_name,
+                workflow: workflow_name,
+                args: args.to_string(),
+            },
+        ))
     }
 
     pub fn prepare_remote(&self, name: &str, args: &str) -> Result<CustomWorkflowMatch> {
@@ -1438,6 +1559,27 @@ fn accepts_message_type(workflow: &CustomWorkflowDefinition, message_type: &str)
             .any(|item| item.eq_ignore_ascii_case(message_type))
 }
 
+/// 流程对 AI 聊天的开放范围：空或含 `blue` → 所有人；只含 `pink` → 仅好友；
+/// 只含无法识别的来源 → 不向 AI 开放。
+fn workflow_audience(workflow: &CustomWorkflowDefinition) -> Option<WorkflowAudience> {
+    if workflow.message_types.is_empty()
+        || workflow
+            .message_types
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case("blue"))
+    {
+        return Some(WorkflowAudience::Everyone);
+    }
+    if workflow
+        .message_types
+        .iter()
+        .any(|item| item.eq_ignore_ascii_case("pink"))
+    {
+        return Some(WorkflowAudience::FriendOnly);
+    }
+    None
+}
+
 fn strip_ascii_case_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     if text.len() < prefix.len() || !text.is_char_boundary(prefix.len()) {
         return None;
@@ -1466,7 +1608,12 @@ fn command_boundary(ch: Option<char>) -> bool {
 }
 
 fn normalize_name(text: &str) -> String {
-    text.trim().to_ascii_lowercase()
+    // 流程名与命令词都允许带前导 `@`：统一去掉后再比较，
+    // 这样 `@点歌` 与 `点歌` 都能命中同一个流程（AI 传参常见带 `@`）。
+    text.trim()
+        .trim_start_matches('@')
+        .trim()
+        .to_ascii_lowercase()
 }
 
 fn joined_command(command: &str, args: &str) -> String {
@@ -1578,6 +1725,7 @@ mod tests {
         CustomWorkflowDefinition {
             enabled: true,
             name: "example".to_string(),
+            description: String::new(),
             commands: vec!["测试流程".to_string()],
             allow_args: true,
             message_types: vec!["blue".to_string()],
@@ -2634,6 +2782,216 @@ mod tests {
             .prepare(&invocation("3"))
             .err()
             .expect("disabled workflow must not be prepared");
+        assert!(error.to_string().contains("未启用"), "实际：{error}");
+    }
+
+    // ---- AI 聊天：流程目录（ai_catalog）与调用解析（ai_prepare）----
+
+    /// `message_types` 的 AI 口径：空/含 blue → Everyone；只含 pink → FriendOnly；
+    /// 只含无法识别的来源 → 不向 AI 开放。
+    #[test]
+    fn workflow_audience_follows_message_types() {
+        let mut value = workflow();
+        value.message_types = Vec::new();
+        assert_eq!(workflow_audience(&value), Some(WorkflowAudience::Everyone));
+
+        value.message_types = vec!["blue".to_string()];
+        assert_eq!(workflow_audience(&value), Some(WorkflowAudience::Everyone));
+
+        value.message_types = vec!["BLUE".to_string()];
+        assert_eq!(
+            workflow_audience(&value),
+            Some(WorkflowAudience::Everyone),
+            "来源匹配大小写不敏感"
+        );
+
+        value.message_types = vec!["pink".to_string()];
+        assert_eq!(
+            workflow_audience(&value),
+            Some(WorkflowAudience::FriendOnly),
+            "只声明 pink 的流程仅好友可用"
+        );
+
+        value.message_types = vec!["pink".to_string(), "blue".to_string()];
+        assert_eq!(
+            workflow_audience(&value),
+            Some(WorkflowAudience::Everyone),
+            "同时声明 blue 与 pink 时按最宽松的 Everyone"
+        );
+
+        value.message_types = vec!["red".to_string()];
+        assert_eq!(workflow_audience(&value), None);
+    }
+
+    /// 目录只列启用流程；name 为空退回首个命令；description 为空退回 name。
+    #[test]
+    fn ai_catalog_lists_enabled_workflows_with_descriptions() {
+        let mut first = workflow();
+        first.name = "点歌流程".to_string();
+        first.description = "帮玩家点一首歌".to_string();
+        first.commands = vec!["@点歌".to_string(), "song".to_string()];
+        first.allow_args = true;
+        first.confirm_before_run = true;
+
+        let mut second = workflow();
+        second.name = "  ".to_string();
+        second.description = String::new();
+        second.commands = vec!["@无名命令".to_string()];
+        second.message_types = vec!["pink".to_string()];
+
+        let mut disabled = workflow();
+        disabled.enabled = false;
+
+        let mut no_commands = workflow();
+        no_commands.name = "  ".to_string();
+        no_commands.commands = Vec::new();
+
+        let mut config = config(first);
+        config.workflows = vec![config.workflows[0].clone(), second, disabled, no_commands];
+        let service = CustomWorkflowService::new(config, defaults());
+
+        let catalog = service.ai_catalog();
+        assert_eq!(
+            catalog.len(),
+            2,
+            "未启用/无名无命令的流程不进入目录：{catalog:?}"
+        );
+        assert_eq!(catalog[0].name, "点歌流程");
+        assert_eq!(catalog[0].description, "帮玩家点一首歌");
+        assert_eq!(catalog[0].commands, vec!["@点歌", "song"]);
+        assert!(catalog[0].allow_args);
+        assert!(catalog[0].confirm_before_run);
+        assert_eq!(catalog[0].audience, WorkflowAudience::Everyone);
+
+        assert_eq!(catalog[1].name, "@无名命令", "name 为空退回首个命令原文");
+        assert_eq!(
+            catalog[1].description, "@无名命令",
+            "description 为空退回 name"
+        );
+        assert_eq!(catalog[1].audience, WorkflowAudience::FriendOnly);
+
+        // 总开关关闭时目录为空，AI 不应看到任何流程。
+        let mut closed = CustomWorkflowConfig::default();
+        closed.enabled = false;
+        closed.workflows = vec![workflow()];
+        let closed_service = CustomWorkflowService::new(closed, defaults());
+        assert!(closed_service.ai_catalog().is_empty());
+    }
+
+    /// ai_prepare：按流程名或命令词解析；复核开放范围与 allow_args；拒绝未启用/空步骤。
+    #[test]
+    fn ai_prepare_validates_audience_args_and_enabled_state() {
+        let mut value = workflow();
+        value.name = "点歌流程".to_string();
+        value.commands = vec!["@点歌".to_string(), "song".to_string()];
+        value.allow_args = true;
+        value.message_types = vec!["blue".to_string()];
+        let service = CustomWorkflowService::new(config(value), defaults());
+
+        // 按流程名调用。
+        let prepared = service
+            .ai_prepare("点歌流程", "晴天", &[WorkflowAudience::Everyone])
+            .unwrap();
+        assert_eq!(prepared.command.name, "点歌");
+        assert_eq!(prepared.command.workflow, "点歌流程");
+        assert_eq!(prepared.command.args, "晴天");
+        assert_eq!(prepared.raw, "点歌 晴天");
+        assert_eq!(prepared.matched, "点歌");
+
+        // 按命令词调用（带/不带 @ 均可），参数空白归一。
+        let by_command = service
+            .ai_prepare("  @点歌 ", "  晴天  ", &[WorkflowAudience::Everyone])
+            .unwrap();
+        assert_eq!(by_command.command.workflow, "点歌流程");
+        assert_eq!(by_command.command.args, "晴天");
+        let by_alias = service
+            .ai_prepare("song", "", &[WorkflowAudience::Everyone])
+            .unwrap();
+        assert_eq!(by_alias.command.args, "");
+        assert_eq!(by_alias.raw, "点歌");
+
+        // 不在 allowed 中拒绝。
+        let denied = service
+            .ai_prepare("点歌流程", "", &[WorkflowAudience::FriendOnly])
+            .unwrap_err();
+        assert!(denied.to_string().contains("无权"), "实际：{denied}");
+        let none_allowed = service.ai_prepare("点歌流程", "", &[]).unwrap_err();
+        assert!(
+            none_allowed.to_string().contains("无权"),
+            "实际：{none_allowed}"
+        );
+
+        // 空目标/不存在/未启用流程拒绝。
+        assert!(
+            service
+                .ai_prepare("  ", "", &[WorkflowAudience::Everyone])
+                .is_err()
+        );
+        assert!(
+            service
+                .ai_prepare("不存在", "", &[WorkflowAudience::Everyone])
+                .is_err()
+        );
+
+        // allow_args=false 时传参数拒绝；不传参数可执行。
+        let mut no_args = workflow();
+        no_args.name = "无参流程".to_string();
+        no_args.allow_args = false;
+        let no_args_service = CustomWorkflowService::new(config(no_args), defaults());
+        let rejected = no_args_service
+            .ai_prepare("无参流程", "多出来的参数", &[WorkflowAudience::Everyone])
+            .unwrap_err();
+        assert!(
+            rejected.to_string().contains("不允许参数"),
+            "实际：{rejected}"
+        );
+        assert!(
+            no_args_service
+                .ai_prepare("无参流程", "  ", &[WorkflowAudience::Everyone])
+                .is_ok()
+        );
+
+        // 未启用流程按名称调用被拒（find_workflow 只查启用项）。
+        let mut disabled = workflow();
+        disabled.enabled = false;
+        disabled.name = "停用流程".to_string();
+        let mut disabled_config = config(workflow());
+        disabled_config.workflows.push(disabled);
+        let disabled_service = CustomWorkflowService::new(disabled_config, defaults());
+        assert!(
+            disabled_service
+                .ai_prepare("停用流程", "", &[WorkflowAudience::Everyone])
+                .is_err()
+        );
+
+        // 步骤为空拒绝（即使目录里不会列出，也防手改配置绕过）。
+        let mut empty_steps = workflow();
+        empty_steps.name = "空步骤".to_string();
+        empty_steps.steps = Vec::new();
+        let empty_service = CustomWorkflowService::new(config(empty_steps), defaults());
+        let rejected = empty_service
+            .ai_prepare("空步骤", "", &[WorkflowAudience::Everyone])
+            .unwrap_err();
+        assert!(
+            rejected.to_string().contains("没有步骤"),
+            "实际：{rejected}"
+        );
+    }
+
+    /// 总开关关闭时 ai_prepare 同样拒绝（热重载后也不放宽）。
+    #[test]
+    fn ai_prepare_rechecks_the_global_switch_after_hot_reload() {
+        let shared = Arc::new(RwLock::new(config(workflow())));
+        let service = CustomWorkflowService::with_live_config(shared.clone(), defaults());
+        assert!(
+            service
+                .ai_prepare("example", "3", &[WorkflowAudience::Everyone])
+                .is_ok()
+        );
+        shared.write().unwrap().enabled = false;
+        let error = service
+            .ai_prepare("example", "3", &[WorkflowAudience::Everyone])
+            .unwrap_err();
         assert!(error.to_string().contains("未启用"), "实际：{error}");
     }
 }

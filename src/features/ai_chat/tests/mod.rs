@@ -18,8 +18,8 @@ use super::budget::{
 };
 use super::config::{
     ACTION_PROTOCOL, IDENTITY_PROTOCOL, MEMORY_PROTOCOL, REPLY_PROTOCOL, TIME_PROTOCOL,
-    TOOL_PROTOCOL, default_answer_prompt, default_command_tool_prompt, default_look_tool_prompt,
-    default_speak_tool_prompt,
+    TOOL_PROTOCOL, default_answer_prompt, default_command_tool_prompt,
+    default_custom_workflow_tool_prompt, default_look_tool_prompt, default_speak_tool_prompt,
 };
 use super::memory::actor_turn_read_start;
 use super::prompt::injected_turns;

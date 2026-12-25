@@ -1,10 +1,10 @@
-//! W0-B：effect 声明 ↔ `apply()` 实现的表驱动对照（399 条路径）。
+//! W0-B：effect 声明 ↔ `apply()` 实现的表驱动对照（402 条路径）。
 //!
 //! # 这条测试回答什么问题
 //!
-//! schema 里 399 个字段都声明了 effect（Live / IdleReload / PlaybackIdleReload /
+//! schema 里 402 个字段都声明了 effect（Live / IdleReload / PlaybackIdleReload /
 //! Restart）。声明是给用户看的承诺：**Live = 保存后立即生效**。但
-//! [`LiveConfigs::apply`] 是手写的 121 行赋值，声明与实现可能静默分叉——
+//! [`LiveConfigs::apply`] 是手写的 124 行赋值，声明与实现可能静默分叉——
 //! 面板说「立即生效」而运行态没变（虚报），或者面板说「重载后生效」而
 //! `apply` 顺带把整段 clone 进去（提前生效，历史上 `tts.http_proxy` 就是这样）。
 //!
@@ -142,6 +142,7 @@ fn probe_workflow_definition() -> crate::features::custom_workflow::CustomWorkfl
     crate::features::custom_workflow::CustomWorkflowDefinition {
         enabled: true,
         name: "probe".to_string(),
+        description: String::new(),
         commands: vec!["@探针".to_string()],
         allow_args: false,
         message_types: Vec::new(),
@@ -155,7 +156,7 @@ fn probe_workflow_definition() -> crate::features::custom_workflow::CustomWorkfl
     }
 }
 
-/// 全量路径表（399 条，顺序与 `config_sections()` 一致）。
+/// 全量路径表（402 条，顺序与 `config_sections()` 一致）。
 fn cases() -> Vec<PathCase> {
     vec![
         case(
@@ -2789,6 +2790,13 @@ fn cases() -> Vec<PathCase> {
             |c| debug_of(&c.ai_chat.allow_commands),
         ),
         case(
+            "ai_chat.allow_custom_workflows",
+            |c| {
+                c.ai_chat.allow_custom_workflows = !c.ai_chat.allow_custom_workflows;
+            },
+            |c| debug_of(&c.ai_chat.allow_custom_workflows),
+        ),
+        case(
             "ai_chat.model",
             |c| {
                 c.ai_chat.model = "probe-value".to_string();
@@ -2850,6 +2858,13 @@ fn cases() -> Vec<PathCase> {
                 c.ai_chat.tool_prompts.command = "probe-value".to_string();
             },
             |c| debug_of(&c.ai_chat.tool_prompts.command),
+        ),
+        case(
+            "ai_chat.tool_prompts.custom_workflow",
+            |c| {
+                c.ai_chat.tool_prompts.custom_workflow = "probe-value".to_string();
+            },
+            |c| debug_of(&c.ai_chat.tool_prompts.custom_workflow),
         ),
         case(
             "ai_chat.vision.enabled",
@@ -3035,6 +3050,13 @@ fn cases() -> Vec<PathCase> {
             |c| debug_of(&c.ai_chat.tool_descriptions.command),
         ),
         case(
+            "ai_chat.tool_descriptions.custom_workflow",
+            |c| {
+                c.ai_chat.tool_descriptions.custom_workflow = "probe-value".to_string();
+            },
+            |c| debug_of(&c.ai_chat.tool_descriptions.custom_workflow),
+        ),
+        case(
             "ai_chat.summary_prompt",
             |c| {
                 c.ai_chat.summary_prompt = "probe-value".to_string();
@@ -3177,9 +3199,9 @@ fn cases() -> Vec<PathCase> {
     ]
 }
 
-/// 主矩阵：399 条路径的 effect 声明必须与 `apply()` 的实际行为逐条一致。
+/// 主矩阵：402 条路径的 effect 声明必须与 `apply()` 的实际行为逐条一致。
 ///
-/// - 声明 Live（121 条）：`apply` 后快照必须等于改动值；
+/// - 声明 Live（124 条）：`apply` 后快照必须等于改动值；
 /// - 声明非 Live（278 条）：`apply` 后快照必须仍是旧值（整段 clone 不能顺手带上）。
 #[test]
 fn live_effect_matrix_is_exact() {
@@ -3208,12 +3230,12 @@ fn live_effect_matrix_is_exact() {
         schema_paths.difference(&table_paths).count(),
         table_paths.difference(&schema_paths).count()
     );
-    assert_eq!(table.len(), 399, "W0 基线：schema 共 399 条路径");
+    assert_eq!(table.len(), 402, "W0 基线：schema 共 402 条路径");
     let live_declared = schema
         .values()
         .filter(|effect| **effect == Effect::Live)
         .count();
-    assert_eq!(live_declared, 121, "W0 基线：Live 字段 121 条");
+    assert_eq!(live_declared, 124, "W0 基线：Live 字段 124 条");
 
     let mut failures: Vec<(&'static str, String)> = Vec::new();
     let mut unobservable: BTreeSet<&'static str> = BTreeSet::new();

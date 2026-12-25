@@ -1719,6 +1719,7 @@ mod tests {
                 workflows: vec![CustomWorkflowDefinition {
                     enabled: true,
                     name: "确认工作流".to_string(),
+                    description: String::new(),
                     commands: vec![
                         "确认".to_string(),
                         "选择".to_string(),

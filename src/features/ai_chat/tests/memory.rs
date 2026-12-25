@@ -89,6 +89,7 @@ fn history_is_append_only_while_under_the_read_budget() {
         question: "再推荐一首",
         context: &context,
         allowed_commands: &[],
+        allowed_workflows: &[],
         asker: "甲",
         hall: &HallContext::default(),
         now_unix: TEST_NOW_UNIX,

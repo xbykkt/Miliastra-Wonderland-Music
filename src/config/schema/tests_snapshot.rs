@@ -1,7 +1,7 @@
 //! W0-B：schema 的稳定投影快照（只读资产，零行为改动）。
 //!
-//! 把 [`config_sections`] 的全部声明（38 段 / 399 字段）连同**默认值摘要**、
-//! effect 分布与 121 条 Live 清单序列化成 `schema.snapshot.json`。任何 schema
+//! 把 [`config_sections`] 的全部声明（38 段 / 402 字段）连同**默认值摘要**、
+//! effect 分布与 124 条 Live 清单序列化成 `schema.snapshot.json`。任何 schema
 //! 漂移（增删字段、改 effect/kind、改默认值、改段顺序）都会让
 //! [`schema_snapshot_is_current`] 失败；确认漂移是**有意**的之后重新生成：
 //!
@@ -283,7 +283,7 @@ fn field_line(field: &Value) -> String {
 /// 快照文本：**一条字段一行**。
 ///
 /// 不用 `to_string_pretty` 的整棵 pretty 树：那样一个字段要占 12 行，
-/// 399 个字段就是 6,800 行，review 时一行改动会淹没在缩进里。这里让
+/// 402 个字段就是 6,800 行，review 时一行改动会淹没在缩进里。这里让
 /// 「改了一个字段 → diff 恰好一行」，同时保留 JSON 可解析性（有人证测试）。
 fn render_snapshot_text() -> String {
     let snapshot = render_snapshot();
@@ -417,10 +417,10 @@ fn snapshot_text_is_valid_json() {
     let text = render_snapshot_text();
     let parsed: Value = serde_json::from_str(&text).expect("快照必须是合法 JSON");
     assert_eq!(parsed["totals"]["sections"], json!(38));
-    assert_eq!(parsed["totals"]["fields"], json!(399));
+    assert_eq!(parsed["totals"]["fields"], json!(402));
 }
 
-/// 快照规模与 effect 分布是 W0 的量化验收项：38 段 / 399 字段 / 121 Live。
+/// 快照规模与 effect 分布是 W0 的量化验收项：38 段 / 402 字段 / 124 Live。
 /// 数字变化本身不是错误（新字段是允许的），但必须同步改这里和快照——
 /// 目的是让「配置面在扩大」这件事在 review 里显式可见。
 #[test]
@@ -439,16 +439,16 @@ fn snapshot_totals_record_the_quantified_schema_shape() {
         })
         .sum();
     assert_eq!(sections.len(), 38, "配置段数量变化必须显式确认");
-    assert_eq!(fields, 399, "配置字段数量变化必须显式确认");
+    assert_eq!(fields, 402, "配置字段数量变化必须显式确认");
     assert_eq!(snapshot["totals"]["fields"], json!(fields));
 
     let live = snapshot["livePaths"]
         .as_array()
         .expect("livePaths 必须是数组");
-    assert_eq!(live.len(), 121, "Live 字段数量变化必须显式确认");
+    assert_eq!(live.len(), 124, "Live 字段数量变化必须显式确认");
     assert_eq!(
         snapshot["totals"]["effects"]["live"],
-        json!(121),
+        json!(124),
         "effect 分布里的 Live 计数必须与 Live 清单一致"
     );
     let effects = snapshot["totals"]["effects"]

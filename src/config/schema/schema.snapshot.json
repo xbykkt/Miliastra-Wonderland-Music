@@ -5,13 +5,13 @@
   "totals": {
     "effects": {
       "idleReload": 269,
-      "live": 121,
+      "live": 124,
       "playbackIdleReload": 1,
       "restart": 8
     },
-    "fields": 399,
+    "fields": 402,
     "kinds": {
-      "bool": 46,
+      "bool": 47,
       "enum": 17,
       "float": 18,
       "int": 157,
@@ -23,12 +23,12 @@
       "secret": 4,
       "string": 19,
       "stringArray": 2,
-      "text": 32
+      "text": 34
     },
     "sections": 38,
     "sources": {
       "bootstrap": 8,
-      "db": 391
+      "db": 394
     }
   },
   "livePaths": [
@@ -43,6 +43,7 @@
     "ai_chat.ai_reply.timeout_seconds",
     "ai_chat.ai_reply.user_prompt",
     "ai_chat.allow_commands",
+    "ai_chat.allow_custom_workflows",
     "ai_chat.answer_prompt",
     "ai_chat.bot_token_budget",
     "ai_chat.cooldown_seconds",
@@ -65,9 +66,11 @@
     "ai_chat.summary_prompt",
     "ai_chat.system_prompt",
     "ai_chat.tool_descriptions.command",
+    "ai_chat.tool_descriptions.custom_workflow",
     "ai_chat.tool_descriptions.look",
     "ai_chat.tool_descriptions.speak",
     "ai_chat.tool_prompts.command",
+    "ai_chat.tool_prompts.custom_workflow",
     "ai_chat.tool_prompts.look",
     "ai_chat.tool_prompts.speak",
     "ai_chat.trigger_mode",
@@ -791,6 +794,7 @@
         {"path":"ai_chat.bot_token_budget","effect":"live","source":"db","kind":{"max":400000,"min":1000,"type":"int"},"default":32000,"nullable":false,"optionalParent":false,"group":null},
         {"path":"ai_chat.cooldown_seconds","effect":"live","source":"db","kind":{"max":86400,"min":0,"type":"int"},"default":8,"nullable":false,"optionalParent":false,"group":null},
         {"path":"ai_chat.allow_commands","effect":"live","source":"db","kind":{"type":"bool"},"default":true,"nullable":false,"optionalParent":false,"group":null},
+        {"path":"ai_chat.allow_custom_workflows","effect":"live","source":"db","kind":{"type":"bool"},"default":true,"nullable":false,"optionalParent":false,"group":null},
         {"path":"ai_chat.model","effect":"live","source":"db","kind":{"type":"modelName"},"default":"","nullable":false,"optionalParent":false,"group":null},
         {"path":"ai_chat.reasoning","effect":"live","source":"db","kind":{"type":"enum","values":["unset","minimal","low","medium","high"]},"default":"unset","nullable":false,"optionalParent":false,"group":null},
         {"path":"ai_chat.max_tokens","effect":"live","source":"db","kind":{"max":100000,"min":1,"type":"int"},"default":1500,"nullable":false,"optionalParent":false,"group":null},
@@ -800,6 +804,7 @@
         {"path":"ai_chat.tool_prompts.look","effect":"live","source":"db","kind":{"type":"text"},"default":"<string len=285>","nullable":false,"optionalParent":false,"group":"工具提示词"},
         {"path":"ai_chat.tool_prompts.speak","effect":"live","source":"db","kind":{"type":"text"},"default":"<string len=814>","nullable":false,"optionalParent":false,"group":"工具提示词"},
         {"path":"ai_chat.tool_prompts.command","effect":"live","source":"db","kind":{"type":"text"},"default":"<string len=255>","nullable":false,"optionalParent":false,"group":"工具提示词"},
+        {"path":"ai_chat.tool_prompts.custom_workflow","effect":"live","source":"db","kind":{"type":"text"},"default":"<string len=350>","nullable":false,"optionalParent":false,"group":"工具提示词"},
         {"path":"ai_chat.vision.enabled","effect":"live","source":"db","kind":{"type":"bool"},"default":true,"nullable":false,"optionalParent":false,"group":"识图"},
         {"path":"ai_chat.vision.mode","effect":"live","source":"db","kind":{"type":"enum","values":["auto","tool","both"]},"default":"auto","nullable":false,"optionalParent":false,"group":"识图"},
         {"path":"ai_chat.vision.direct_to_main","effect":"live","source":"db","kind":{"type":"bool"},"default":false,"nullable":false,"optionalParent":false,"group":"识图"},
@@ -826,6 +831,7 @@
         {"path":"ai_chat.tool_descriptions.look","effect":"live","source":"db","kind":{"type":"text"},"default":"","nullable":false,"optionalParent":false,"group":"工具描述"},
         {"path":"ai_chat.tool_descriptions.speak","effect":"live","source":"db","kind":{"type":"text"},"default":"","nullable":false,"optionalParent":false,"group":"工具描述"},
         {"path":"ai_chat.tool_descriptions.command","effect":"live","source":"db","kind":{"type":"text"},"default":"","nullable":false,"optionalParent":false,"group":"工具描述"},
+        {"path":"ai_chat.tool_descriptions.custom_workflow","effect":"live","source":"db","kind":{"type":"text"},"default":"","nullable":false,"optionalParent":false,"group":"工具描述"},
         {"path":"ai_chat.summary_prompt","effect":"live","source":"db","kind":{"type":"text"},"default":"","nullable":false,"optionalParent":false,"group":"长文本提示词"},
         {"path":"ai_chat.vision_prompt","effect":"live","source":"db","kind":{"type":"text"},"default":"","nullable":false,"optionalParent":false,"group":"长文本提示词"}
       ]

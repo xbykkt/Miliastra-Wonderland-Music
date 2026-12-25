@@ -315,6 +315,12 @@ pub(super) fn ai_chat_section() -> Vec<ConfigFieldSchema> {
             "允许 AI 通过原生工具调用执行命令；程序按提问者身份与命令权限策略复核后执行",
         ),
         ConfigFieldSchema::db_live(
+            "allow_custom_workflows",
+            "允许调用自定义流程",
+            FieldKind::Bool,
+            "允许 AI 通过独立工具 run_custom_workflow 调用用户自定义流程；流程可用范围按流程 message_types 与提问者身份判定，提交前仍复核权限",
+        ),
+        ConfigFieldSchema::db_live(
             "model",
             "专用模型",
             FieldKind::ModelName,
@@ -368,6 +374,12 @@ pub(super) fn ai_chat_section() -> Vec<ConfigFieldSchema> {
             "命令工具提示词",
             FieldKind::Text,
             "只在 execute_game_command 暴露时注入；留空使用内置默认文案",
+        ),
+        ConfigFieldSchema::db_live(
+            "tool_prompts.custom_workflow",
+            "自定义流程工具提示词",
+            FieldKind::Text,
+            "只在 run_custom_workflow 暴露时注入，与命令工具提示词分开；留空使用内置默认文案",
         ),
         ConfigFieldSchema::db_live(
             "vision.enabled",
@@ -542,6 +554,13 @@ pub(super) fn ai_chat_section() -> Vec<ConfigFieldSchema> {
             "命令工具描述",
             FieldKind::Text,
             "进 tools 数组的短描述；留空用内置",
+            "工具描述",
+        ),
+        ConfigFieldSchema::db_live_grouped(
+            "tool_descriptions.custom_workflow",
+            "自定义流程工具描述",
+            FieldKind::Text,
+            "进 tools 数组的短描述；留空用内置；不得内嵌玩家或流程清单（每轮尾部追加）",
             "工具描述",
         ),
         ConfigFieldSchema::db_live_grouped(
