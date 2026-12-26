@@ -802,7 +802,7 @@ impl AppServices {
                                         "status":"rejected",
                                         "reason":"自定义流程参数不符合工具 Schema"
                                     }),
-                                    Ok(request) if workflow_used => serde_json::json!({
+                                    Ok(_) if workflow_used => serde_json::json!({
                                         "status":"rejected",
                                         "reason":"同一回答内最多调用一个自定义流程"
                                     }),
