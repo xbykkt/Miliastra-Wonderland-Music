@@ -285,7 +285,7 @@ pub struct CustomWorkflowDefinition {
     pub name: String,
     /// 给 AI 聊天看的用途说明；空时退回 `name`。
     ///
-    /// `name` 往往是用户自定义的简称（如「hold-w」「大厅萝卜直接回复在的」），
+    /// `name` 往往是用户自定义的简称（如「hold-w」「每日签到」），
     /// 不足以让模型判断什么时候该用；描述与名字分开可保持既有配置完全兼容。
     #[serde(default)]
     pub description: String,
@@ -565,11 +565,11 @@ impl CustomWorkflowService {
     /// 防止模型绕过尾部清单去调用仅好友/未启用的流程。
     /// 多个流程共用同一命令词时按调用形态消歧（与聊天触发
     /// [`find_command_workflow`] 的口径对齐）：
-    /// - 传了参数 → 只能落在 `allow_args` 的流程（例：`萝卜` 空参数回「在的」、
-    ///   带参数回帮助）；调用方已在 `allowed` 里限定了提问者范围，这里只在
-    ///   允许范围内的流程中选；
+    /// - 传了参数 → 只能落在 `allow_args` 的流程（例：命令词「签到」空参数走
+    ///   无参流程、带参数走带参流程）；调用方已在 `allowed` 里限定了提问者
+    ///   范围，这里只在允许范围内的流程中选；
     /// - 都没参数或都带参数 → 必须用清单里的**流程名**调用，同名歧义直接拒绝，
-    ///   不让模型随便挑一条执行（例如两条流程都叫 `萝卜`）。
+    ///   不让模型随便挑一条执行（例如两条流程都叫「签到」）。
     pub fn ai_prepare(
         &self,
         target: &str,
@@ -1342,7 +1342,7 @@ fn find_ai_workflow<'a>(
             _ => Err(ambiguous(&candidates)),
         };
     }
-    // 空参数：优先 allow_args=false 的流程（裸命令「萝卜」按聊天触发回「在的」）；
+    // 空参数：优先 allow_args=false 的流程（裸命令按聊天触发走无参流程）；
     // 没有无参流程时，allow_args=true 的流程也允许不带参数调用。
     let no_args: Vec<&CustomWorkflowDefinition> = candidates
         .iter()
@@ -3057,49 +3057,49 @@ mod tests {
     /// 空参数优先 allow_args=false 的流程；同类多条时用流程名才能区分。
     #[test]
     fn ai_prepare_disambiguates_shared_command_words_by_args() {
-        // 实机配置：两条流程共用命令词「萝卜」——无参回「在的」，带参回帮助。
+        // 两条流程共用命令词「签到」——无参回固定问候，带参回指引。
         let mut plain = workflow();
-        plain.name = "大厅萝卜直接回复在的".to_string();
-        plain.commands = vec!["萝卜".to_string()];
+        plain.name = "大厅签到-无参".to_string();
+        plain.commands = vec!["签到".to_string()];
         plain.allow_args = false;
         plain.message_types = vec!["blue".to_string()];
         let mut help = workflow();
-        help.name = "@大厅萝卜-带参数回复帮助".to_string();
-        help.commands = vec!["萝卜".to_string()];
+        help.name = "大厅签到-带参指引".to_string();
+        help.commands = vec!["签到".to_string()];
         help.allow_args = true;
         help.message_types = vec!["blue".to_string()];
         let mut cfg = config(plain);
         cfg.workflows = vec![cfg.workflows[0].clone(), help];
-        // 再加一条好友私聊的同名命令：「萝卜」也应能落到它。
+        // 再加一条好友私聊的同名命令：「签到」也应能落到它。
         let mut friend = workflow();
-        friend.name = "萝卜好友回复".to_string();
-        friend.commands = vec!["萝卜".to_string()];
+        friend.name = "好友签到".to_string();
+        friend.commands = vec!["签到".to_string()];
         friend.allow_args = true;
         friend.message_types = vec!["pink".to_string()];
         cfg.workflows.push(friend);
         let service = CustomWorkflowService::new(cfg, defaults());
 
-        // 空参数（普通成员）：只能落在无参流程，不能把「萝卜」当带参流程执行。
+        // 空参数（普通成员）：只能落在无参流程，不能把「签到」当带参流程执行。
         let no_args = service
-            .ai_prepare("萝卜", "", &[WorkflowAudience::Everyone])
+            .ai_prepare("签到", "", &[WorkflowAudience::Everyone])
             .unwrap();
-        assert_eq!(no_args.command.workflow, "大厅萝卜直接回复在的");
+        assert_eq!(no_args.command.workflow, "大厅签到-无参");
         assert_eq!(no_args.command.args, "");
-        assert_eq!(no_args.raw, "萝卜");
+        assert_eq!(no_args.raw, "签到");
 
         // 带参数（普通成员）：只落在大家都能用的带参流程（blue），不能落到好友流程。
         let with_args = service
-            .ai_prepare("萝卜", "复活啦", &[WorkflowAudience::Everyone])
+            .ai_prepare("签到", "今天", &[WorkflowAudience::Everyone])
             .unwrap();
-        assert_eq!(with_args.command.workflow, "@大厅萝卜-带参数回复帮助");
-        assert_eq!(with_args.command.args, "复活啦");
-        assert_eq!(with_args.raw, "萝卜 复活啦");
+        assert_eq!(with_args.command.workflow, "大厅签到-带参指引");
+        assert_eq!(with_args.command.args, "今天");
+        assert_eq!(with_args.raw, "签到 今天");
 
         // 好友（audiences 含 FriendOnly）带参数：两条带参流程同名歧义 → 必须用流程名。
         let ambiguous = service
             .ai_prepare(
-                "萝卜",
-                "复活啦",
+                "签到",
+                "今天",
                 &[WorkflowAudience::Everyone, WorkflowAudience::FriendOnly],
             )
             .unwrap_err();
@@ -3108,28 +3108,28 @@ mod tests {
             "实际：{ambiguous}"
         );
         assert!(
-            ambiguous.to_string().contains("@大厅萝卜-带参数回复帮助")
-                && ambiguous.to_string().contains("萝卜好友回复"),
+            ambiguous.to_string().contains("大厅签到-带参指引")
+                && ambiguous.to_string().contains("好友签到"),
             "错误必须列出候选流程名：{ambiguous}"
         );
 
         // 用流程名调用始终唯一（流程名含前导 @ 也能匹配）。
         let by_name = service
             .ai_prepare(
-                "  @大厅萝卜-带参数回复帮助 ",
-                "复活啦",
+                "  @大厅签到-带参指引 ",
+                "今天",
                 &[WorkflowAudience::Everyone, WorkflowAudience::FriendOnly],
             )
             .unwrap();
-        assert_eq!(by_name.command.workflow, "@大厅萝卜-带参数回复帮助");
+        assert_eq!(by_name.command.workflow, "大厅签到-带参指引");
         let friend_by_name = service
             .ai_prepare(
-                "萝卜好友回复",
+                "好友签到",
                 "",
                 &[WorkflowAudience::Everyone, WorkflowAudience::FriendOnly],
             )
             .unwrap();
-        assert_eq!(friend_by_name.command.workflow, "萝卜好友回复");
+        assert_eq!(friend_by_name.command.workflow, "好友签到");
         assert_eq!(friend_by_name.command.args, "");
     }
 

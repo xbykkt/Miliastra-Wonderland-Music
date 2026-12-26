@@ -185,12 +185,6 @@ const STEPS: &[MigrationStep] = &[
         scope: StepScope::EveryOpen,
         apply: migrate_candidate_pick_prompt,
     },
-    MigrationStep {
-        id: "custom_workflow_prompt_replace_legacy_default",
-        label: "更新旧版内置自定义流程工具提示词",
-        scope: StepScope::EveryOpen,
-        apply: migrate_custom_workflow_prompt,
-    },
 ];
 
 /// 一步迁移：只改内存里的段，不碰数据库；失败由调用方丢弃整笔事务。
@@ -487,36 +481,6 @@ fn migrate_candidate_pick_prompt(sections: &mut Sections) -> Result<()> {
             .and_then(SongAiConfig::replacement_for_legacy_candidate_pick_prompt)
     {
         *prompt = Value::String(replacement);
-    }
-    Ok(())
-}
-
-/// 只更新逐字相同的旧内置自定义流程工具提示词，不改写任何自定义文案。
-///
-/// 老配置库的 `ai_chat.tool_prompts.custom_workflow` 会存着上一版默认文本
-/// （7.9.0 引入该工具时写的）；新版默认收紧了调用边界（只有明确要求才调用），
-/// 这里把逐字相同的旧默认换成新默认，其余（用户改过的）一律不动。
-fn migrate_custom_workflow_prompt(sections: &mut Sections) -> Result<()> {
-    use crate::features::ai_chat::{
-        LEGACY_CUSTOM_WORKFLOW_TOOL_PROMPT, default_custom_workflow_tool_prompt,
-    };
-
-    let Some(prompts) = sections
-        .get_mut("ai_chat")
-        .and_then(Value::as_object_mut)
-        .and_then(|ai_chat| ai_chat.get_mut("tool_prompts"))
-        .and_then(Value::as_object_mut)
-    else {
-        return Ok(());
-    };
-    let Some(prompt) = prompts.get("custom_workflow").and_then(Value::as_str) else {
-        return Ok(());
-    };
-    if prompt == LEGACY_CUSTOM_WORKFLOW_TOOL_PROMPT {
-        prompts.insert(
-            "custom_workflow".into(),
-            Value::String(default_custom_workflow_tool_prompt()),
-        );
     }
     Ok(())
 }
@@ -1329,79 +1293,6 @@ mod tests {
         );
         assert!(second.applied.is_empty(), "重复执行不得再声称迁移生效");
         assert_eq!(sections, once, "重复执行不得改变内容");
-    }
-
-    /// 空串/缺字段的 `tool_prompts.custom_workflow` 保持不动（build 时回退默认），
-    /// 只有逐字旧默认才被迁移——避免把「留空用内置」的用户意图写死成某版文本。
-    #[test]
-    fn custom_workflow_prompt_migration_leaves_blank_and_missing_values_alone() {
-        for prompts in [
-            json!({"custom_workflow": ""}),
-            json!({"custom_workflow": "   "}),
-            json!({}),
-        ] {
-            let mut sections =
-                BTreeMap::from([("ai_chat".into(), json!({"tool_prompts": prompts}))]);
-            assert!(
-                normalize_content(&mut sections)
-                    .unwrap()
-                    .changed_sections
-                    .is_empty(),
-                "空白/缺失不应被当作旧默认改写"
-            );
-            assert_eq!(sections["ai_chat"]["tool_prompts"], prompts);
-        }
-    }
-
-    #[test]
-    fn custom_workflow_prompt_migration_updates_only_the_exact_old_default() {
-        use crate::features::ai_chat::{
-            LEGACY_CUSTOM_WORKFLOW_TOOL_PROMPT, default_custom_workflow_tool_prompt,
-        };
-
-        let custom = format!("{LEGACY_CUSTOM_WORKFLOW_TOOL_PROMPT}\n用户自定义规则");
-        let mut sections = BTreeMap::from([(
-            "ai_chat".into(),
-            json!({
-                "tool_prompts": {"custom_workflow": custom},
-            }),
-        )]);
-        assert!(
-            normalize_content(&mut sections)
-                .unwrap()
-                .changed_sections
-                .is_empty()
-        );
-        assert_eq!(
-            sections["ai_chat"]["tool_prompts"]["custom_workflow"],
-            json!(custom)
-        );
-
-        // 逐字相同的旧默认 → 换成新默认；重复执行不再改动（幂等）。
-        sections.get_mut("ai_chat").unwrap()["tool_prompts"]["custom_workflow"] =
-            json!(LEGACY_CUSTOM_WORKFLOW_TOOL_PROMPT);
-        assert_eq!(
-            normalize_content(&mut sections).unwrap().changed_sections,
-            ["ai_chat"]
-        );
-        assert_eq!(
-            sections["ai_chat"]["tool_prompts"]["custom_workflow"],
-            json!(default_custom_workflow_tool_prompt())
-        );
-        assert!(
-            normalize_content(&mut sections)
-                .unwrap()
-                .changed_sections
-                .is_empty()
-        );
-        // 新默认文本必须含「只在明确要求时调用」的边界。
-        let text = default_custom_workflow_tool_prompt();
-        assert!(
-            text.contains("明确要求") && text.contains("不要调用"),
-            "{text}"
-        );
-        // 旧默认与新默认必须不同，否则这条迁移毫无意义。
-        assert_ne!(text, LEGACY_CUSTOM_WORKFLOW_TOOL_PROMPT);
     }
 
     #[test]

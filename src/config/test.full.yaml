@@ -828,6 +828,7 @@ custom_workflows:
   # send_friend_message 默认发送给触发命令的好友，也可以用 target 指定好友名
   # confirm_message_types 控制确认命令来源：[blue] 为大厅，[pink] 为好友私聊，留空表示不限
   # 默认自定义流程不接受参数；需要参数时设置 allow_args: true
+  # description：给 AI 聊天看的用途说明；留空则退回 name
   # 示例：
   # templates:
   #   my_button: assets/my-button.png
@@ -856,6 +857,7 @@ custom_workflows:
   workflows:
     # WSAD 前的独立按钮；只允许从 Web 工作流列表选择“鼠标中键”，不提供聊天命令
     - name: 鼠标中键
+      description: "按一次鼠标中键(视角居中)"
       enabled: true
       commands: []
       allow_args: false
@@ -870,6 +872,7 @@ custom_workflows:
           button: middle
     # 好友私聊 @W/@S/@A/@D [秒数]：先按一下中键，再按住方向键；例如 @W 默认按住 1 秒、@W 10 按住 10 秒
     - name: hold-w
+      description: "按住 W 键指定秒数(参数1:按住秒数,默认1最大10)"
       enabled: true
       commands: [W]
       allow_args: true
@@ -886,6 +889,7 @@ custom_workflows:
           key: W
           hold_seconds_arg: 1
     - name: hold-s
+      description: "按住 S 键指定秒数(参数1:按住秒数,默认1最大10)"
       enabled: true
       commands: [S]
       allow_args: true
@@ -902,6 +906,7 @@ custom_workflows:
           key: S
           hold_seconds_arg: 1
     - name: hold-a
+      description: "按住 A 键指定秒数(参数1:按住秒数,默认1最大10)"
       enabled: true
       commands: [A]
       allow_args: true
@@ -918,6 +923,7 @@ custom_workflows:
           key: A
           hold_seconds_arg: 1
     - name: hold-d
+      description: "按住 D 键指定秒数(参数1:按住秒数,默认1最大10)"
       enabled: true
       commands: [D]
       allow_args: true
@@ -935,6 +941,7 @@ custom_workflows:
           hold_seconds_arg: 1
     # 好友私聊 @C：先确保一级界面，再按一次 Ctrl
     - name: press-control
+      description: "按一次 Ctrl 键(游戏切换跑步和走路)"
       enabled: true
       commands: [C]
       allow_args: false
@@ -949,6 +956,7 @@ custom_workflows:
           key: Ctrl
     # 好友私聊 @CW/@CS/@CA/@CD [秒数]：Ctrl、中键、按住方向键、Ctrl；时长规则与 @W/@S/@A/@D 相同
     - name: control-hold-w
+      description: "先按 Ctrl,再按住 W 键指定秒数(参数1:秒数,默认1最大10)"
       enabled: true
       commands: [CW]
       allow_args: true
@@ -969,6 +977,7 @@ custom_workflows:
         - type: key
           key: Ctrl
     - name: control-hold-s
+      description: "先按 Ctrl,再按住 S 键指定秒数(参数1:秒数,默认1最大10)"
       enabled: true
       commands: [CS]
       allow_args: true
@@ -989,6 +998,7 @@ custom_workflows:
         - type: key
           key: Ctrl
     - name: control-hold-a
+      description: "先按 Ctrl,再按住 A 键指定秒数(参数1:秒数,默认1最大10)"
       enabled: true
       commands: [CA]
       allow_args: true
@@ -1009,6 +1019,7 @@ custom_workflows:
         - type: key
           key: Ctrl
     - name: control-hold-d
+      description: "先按 Ctrl,再按住 D 键指定秒数(参数1:秒数,默认1最大10)"
       enabled: true
       commands: [CD]
       allow_args: true
@@ -1030,6 +1041,7 @@ custom_workflows:
           key: Ctrl
     # 好友私聊 @F：先确保一级界面，再发送一次 F；任务结束后按监听模式恢复驻留界面
     - name: press-f
+      description: "按一次 F 键,再切回原窗口。坐下时使用"
       enabled: true
       commands: [F]
       allow_args: false
@@ -1045,6 +1057,7 @@ custom_workflows:
         - type: return_primary
     # 好友私聊 @X：先确保一级界面，再发送一次 X；任务结束后按监听模式恢复驻留界面
     - name: press-x
+      description: "按一次 X 键(人物爬墙上用这个脱离)"
       enabled: true
       commands: [X]
       allow_args: false
@@ -1059,6 +1072,7 @@ custom_workflows:
           key: X
     # 好友私聊 @通告 内容，向当前大厅发送“内容”
     - name: notice
+      description: "好友私聊发 通告+内容,把『[发送者]:内容』转发到大厅"
       enabled: true
       commands: [通告]
       allow_args: true
