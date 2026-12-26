@@ -804,7 +804,7 @@
         {"path":"ai_chat.tool_prompts.look","effect":"live","source":"db","kind":{"type":"text"},"default":"<string len=285>","nullable":false,"optionalParent":false,"group":"工具提示词"},
         {"path":"ai_chat.tool_prompts.speak","effect":"live","source":"db","kind":{"type":"text"},"default":"<string len=814>","nullable":false,"optionalParent":false,"group":"工具提示词"},
         {"path":"ai_chat.tool_prompts.command","effect":"live","source":"db","kind":{"type":"text"},"default":"<string len=255>","nullable":false,"optionalParent":false,"group":"工具提示词"},
-        {"path":"ai_chat.tool_prompts.custom_workflow","effect":"live","source":"db","kind":{"type":"text"},"default":"<string len=350>","nullable":false,"optionalParent":false,"group":"工具提示词"},
+        {"path":"ai_chat.tool_prompts.custom_workflow","effect":"live","source":"db","kind":{"type":"text"},"default":"<string len=500>","nullable":false,"optionalParent":false,"group":"工具提示词"},
         {"path":"ai_chat.vision.enabled","effect":"live","source":"db","kind":{"type":"bool"},"default":true,"nullable":false,"optionalParent":false,"group":"识图"},
         {"path":"ai_chat.vision.mode","effect":"live","source":"db","kind":{"type":"enum","values":["auto","tool","both"]},"default":"auto","nullable":false,"optionalParent":false,"group":"识图"},
         {"path":"ai_chat.vision.direct_to_main","effect":"live","source":"db","kind":{"type":"bool"},"default":false,"nullable":false,"optionalParent":false,"group":"识图"},

@@ -551,6 +551,11 @@ fn custom_workflow_catalog_is_appended_to_the_tail_once() {
         1,
         "流程清单标题只能出现一次，实际: {prompt}"
     );
+    // 清单前必须有「目录≠必须调用」的边界说明，否则模型会把叫名字/闲聊都拿去调流程。
+    assert!(
+        prompt.contains("不是必须调用的任务") && prompt.contains("普通聊天不要调用"),
+        "缺少调用边界说明，实际: {prompt}"
+    );
     assert!(
         prompt.contains(
             "- 流程名：点歌流程｜说明：帮玩家点歌｜命令：点歌｜允许参数：是｜执行前需确认：否"

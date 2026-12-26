@@ -82,7 +82,12 @@ pub(crate) fn build_prompt(input: &PromptInput<'_>) -> String {
     let workflows = if input.allowed_workflows.is_empty() {
         "（这位玩家当前没有可用的自定义流程；不要编造流程名或声称执行了流程）".to_string()
     } else {
-        input.allowed_workflows.join("\n")
+        // 清单是「可用流程目录」，不是「必须调用」：不写这句边界，模型容易把
+        // 叫名字/闲聊（「萝卜在不」「萝卜复活啦」）也当成触发流程去调用。
+        format!(
+            "（以下是可用的自定义流程目录，不是必须调用的任务：仅在用户明确要求触发流程、或消息本身就是 @ 命令时调用；普通聊天不要调用，直接用你自己的话回答）\n{}",
+            input.allowed_workflows.join("\n")
+        )
     };
     let asker = if input.asker.trim().is_empty() {
         "（未知）".to_string()

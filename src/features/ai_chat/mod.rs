@@ -58,7 +58,8 @@ pub use vision::{AiChatVisionConfig, VisionCaptureScope, VisionMode};
 
 /// 配置层的命令/触发类型与内置文案。
 pub(crate) use config::{
-    AiChatCommand, HallSpeakerRole, KeywordTrigger, TriggerSkip, keyword_trigger, summary_prompt,
+    AiChatCommand, HallSpeakerRole, KeywordTrigger, LEGACY_CUSTOM_WORKFLOW_TOOL_PROMPT,
+    TriggerSkip, default_custom_workflow_tool_prompt, keyword_trigger, summary_prompt,
 };
 
 /// 容量预算常量（含跨模块消费的 `FACT_EXTRACT_*` / `SUMMARY_*`）。

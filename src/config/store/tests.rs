@@ -986,6 +986,57 @@ fn legacy_bot_history_answer_prompt_is_migrated_on_open() {
     cleanup(&root);
 }
 
+/// 旧库里的 `ai_chat.tool_prompts.custom_workflow` 存着上一版内置默认时，
+/// 打开配置库会把它换成新默认；自定义文案原样保留；重复打开不再涨 revision。
+#[test]
+fn legacy_builtin_custom_workflow_prompt_is_migrated_once_on_open() {
+    use crate::features::ai_chat::{
+        LEGACY_CUSTOM_WORKFLOW_TOOL_PROMPT, default_custom_workflow_tool_prompt,
+    };
+
+    let (root, database_path) = temp_database("custom-workflow-prompt-migrate");
+    let bootstrap = test_bootstrap(&database_path);
+    let mut store = ConfigStore::open(&database_path, &root, bootstrap.clone()).unwrap();
+    let mut sections = full_sections(&store);
+    sections["ai_chat"]["tool_prompts"]["custom_workflow"] =
+        json!(LEGACY_CUSTOM_WORKFLOW_TOOL_PROMPT);
+    store.save(1, sections.clone()).unwrap();
+    drop(store);
+
+    for _ in 0..2 {
+        let store = ConfigStore::open(&database_path, &root, bootstrap.clone()).unwrap();
+        assert_eq!(
+            store
+                .load_full()
+                .unwrap()
+                .ai_chat
+                .tool_prompts
+                .custom_workflow,
+            default_custom_workflow_tool_prompt(),
+        );
+        assert_eq!(store.current_revision().unwrap(), 3);
+    }
+
+    // 用户自定义过的文案必须原样保留，不能被默认覆盖。
+    let custom = format!("{LEGACY_CUSTOM_WORKFLOW_TOOL_PROMPT}\n自定义补充");
+    let mut store = ConfigStore::open(&database_path, &root, bootstrap.clone()).unwrap();
+    let mut sections = full_sections(&store);
+    sections["ai_chat"]["tool_prompts"]["custom_workflow"] = json!(custom);
+    store.save(3, sections).unwrap();
+    drop(store);
+    let store = ConfigStore::open(&database_path, &root, bootstrap.clone()).unwrap();
+    assert_eq!(
+        store
+            .load_full()
+            .unwrap()
+            .ai_chat
+            .tool_prompts
+            .custom_workflow,
+        custom,
+    );
+    cleanup(&root);
+}
+
 #[test]
 fn legacy_builtin_candidate_pick_prompt_is_migrated_once_on_open() {
     use crate::features::song_request::SongAiConfig;

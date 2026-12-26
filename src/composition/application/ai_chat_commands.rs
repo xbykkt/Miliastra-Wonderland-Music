@@ -2710,6 +2710,8 @@ mod tests {
 
         // 空范围不产出任何行（显式禁用时提示词尾部会渲染成空占位）。
         assert!(format_ai_workflow_catalog(&entries, &[]).is_empty());
+        // 目录行不得夹带「必须调用」类措辞：边界说明统一在标题下那一行（build_prompt）。
+        assert!(user.iter().all(|line| !line.contains("必须调用")));
 
         // 不可信文本：控制字符/换行折叠成空格，超长截断并加省略号。
         let long_name = "名".repeat(30);

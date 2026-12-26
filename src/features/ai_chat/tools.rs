@@ -375,7 +375,7 @@ pub(crate) struct AiChatCustomWorkflowCall {
 ///
 /// 与 `execute_game_command` 相同，schema 必须与玩家身份/流程清单无关：
 /// 可用流程在 `build_prompt` 尾部逐轮给出，权限与参数复核始终在执行前做。
-const DEFAULT_CUSTOM_WORKFLOW_TOOL_DESCRIPTION: &str = "以当前提问者身份执行一个已配置的自定义流程。可用流程以用户消息末尾「这位玩家当前可用的自定义流程」为准，只能使用其中列出的流程；name 填流程名或命令词，允许参数的流程才可传 args。回执 status=handled 表示流程已执行完成；cancelled 表示确认超时或被跳过、流程未执行；rejected/unknown 不得声称成功。";
+const DEFAULT_CUSTOM_WORKFLOW_TOOL_DESCRIPTION: &str = "以当前提问者身份执行一个已配置的自定义流程；只在用户明确要求触发流程或消息本身就是 @ 命令时调用，普通聊天/叫名字不要调用。可用流程以用户消息末尾「这位玩家当前可用的自定义流程」为准，只能使用其中列出的流程；name 填清单里的流程名或命令词，允许参数的流程才可传 args。回执 status=handled 表示流程已执行完成；cancelled 表示确认超时或被跳过、流程未执行；rejected/unknown 不得声称成功。";
 
 pub(crate) fn custom_workflow_tool(config: &AiChatConfig) -> Vec<serde_json::Value> {
     let description = configured_tool_prompt(

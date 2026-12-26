@@ -374,6 +374,9 @@ fn custom_workflow_tool_prompt_is_injected_independently_from_command_prompt() {
     assert!(workflow_only.contains("cancelled"));
     assert!(workflow_only.contains("unknown"));
     assert!(!workflow_only.contains("execute_game_command："));
+    // 调用边界：只在明确要求触发流程时调用，叫名字/闲聊不要调用。
+    assert!(workflow_only.contains("明确要求"), "{workflow_only}");
+    assert!(workflow_only.contains("不要调用"), "{workflow_only}");
 
     // 两个都开：彼此独立，互不覆盖。
     let both = response_system_prompt_with_all_tools(&config, false, false, true, true);
