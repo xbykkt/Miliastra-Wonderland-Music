@@ -175,7 +175,11 @@ pub struct AiChatConfig {
     ///
     /// 工具是否暴露只由这一项决定（与 `allow_commands` 一致），不按玩家或流程
     /// 列表增删工具，避免破坏 tools 数组的稳定前缀缓存。
-    #[serde(default = "default_true")]
+    ///
+    /// **默认关闭**：自定义流程会真的操作游戏界面/发消息，影响比普通命令大，
+    /// 7.9.3 起旧配置缺省该字段时按关闭处理；需要时在面板里显式打开
+    /// （`ai_chat.allow_custom_workflows=true`，热更新即时生效）。
+    #[serde(default)]
     pub allow_custom_workflows: bool,
     /// 可选专用模型；留空沿用 `ai.model`。
     #[serde(default)]
@@ -401,7 +405,7 @@ impl Default for AiChatConfig {
             bot_token_budget: BOT_TOKEN_BUDGET,
             cooldown_seconds: DEFAULT_COOLDOWN_SECONDS,
             allow_commands: true,
-            allow_custom_workflows: true,
+            allow_custom_workflows: false,
             model: String::new(),
             reasoning: Default::default(),
             max_tokens: default_max_tokens(),
@@ -855,7 +859,7 @@ pub(crate) fn default_command_tool_prompt() -> String {
 /// 发出去，大厅里就看不到正常回答。所以调用前先确认用户在要求触发某条流程，
 /// 而不是在叫名字/聊天。
 pub(crate) fn default_custom_workflow_tool_prompt() -> String {
-    "run_custom_workflow：仅在用户明确要求触发某个已配置的自定义流程（例如「触发 XX」「执行 XX 流程」「用 XX 流程做某事」），或用户消息本身就是清单里某条流程的完整命令（形如「@命令词 参数」）时调用。只是打招呼、叫名字或普通聊天（例如「在吗」「早上好」）不要调用，直接用你自己的话回答。调用前先确认该流程在用户消息末尾「这位玩家当前可用的自定义流程」清单里，只调用清单里列出的流程，不要编造或猜测未列出的流程。name 优先填清单里的流程名（唯一）；也可填「命令」里的命令词，但同一命令词对应多条流程时（清单里命令相同），必须改用流程名。allow_args=true 的流程可把用户原文里的补充内容填进 args，否则不要传。同一回答内最多调用一个流程、不得重复。回执 status=handled 表示流程已完成，按 replies 的实际内容回答；cancelled 表示确认超时或被跳过、流程未执行；rejected 表示无权或参数不符，不得声称成功；unknown 表示结果未确认，不得重试或声称成功。不要用「能不能成功看平台反馈」「你自己去查」这类推诿说法。".to_string()
+    "run_custom_workflow：仅在用户明确要求触发某条自定义流程，或消息本身就是清单里的完整命令（如「@命令词 参数」）时调用；打招呼、叫名字、普通聊天（如「在吗」「早上好」）不要调用，直接回答。只调用消息末尾「这位玩家当前可用的自定义流程」清单里的流程，不要编造清单外的流程。name 填清单里的流程名或「命令:」后的命令词；命令词对应多条流程时必须用流程名。只有标「参数:是」的流程可把用户补充内容填进 args，否则不要传。同一回答最多调用一个流程、不得重复。回执 handled 按 replies 回答；cancelled 表示未执行；rejected 表示无权或参数不符、unknown 表示结果未确认，都不得声称成功或重试。".to_string()
 }
 
 /// 压缩提示词：把溢出原文与旧摘要合成新摘要。

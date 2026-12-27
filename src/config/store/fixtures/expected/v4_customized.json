@@ -28,7 +28,7 @@
         "user_prompt": "命令：{{command}}\n已知回复：{{template}}\n请补一句自然、符合情境的话。"
       },
       "allow_commands": true,
-      "allow_custom_workflows": true,
+      "allow_custom_workflows": false,
       "answer_prompt": "关于当前玩家的事实：{{facts}}更早的对话摘要（压缩后的旧记忆，越靠后越新）：{{summary}}个人问答历史默认作为独立消息提供（可在 ai_chat.inject_actor_history 关闭）。大厅共享记忆（其他玩家的发言，以及你对他人的回复；你自己的提问与回复不在其中）：{{hall}}",
       "bot_token_budget": 32000,
       "cooldown_seconds": 8,
@@ -60,7 +60,7 @@
       },
       "tool_prompts": {
         "command": "execute_game_command：当用户明确要执行游戏操作且命令在可用列表里时调用。command 必须是完整单行命令，如 @点歌晴天；不要编造列表外命令。handled 要读 replies 判断业务结果，rejected/unknown 不得声称成功；相同命令不重复。回执 status=handled 表示命令已执行完成，必须按 replies 的实际内容回答，不要用「能不能成功看平台反馈」「你自己去查」这类免责或推诿说法；replies 说没找到/权限不足/队列已满就如实说明，不要谎称成功。",
-        "custom_workflow": "run_custom_workflow：仅在用户明确要求触发某个已配置的自定义流程（例如「触发 XX」「执行 XX 流程」「用 XX 流程做某事」），或用户消息本身就是清单里某条流程的完整命令（形如「@命令词 参数」）时调用。只是打招呼、叫名字或普通聊天（例如「在吗」「早上好」）不要调用，直接用你自己的话回答。调用前先确认该流程在用户消息末尾「这位玩家当前可用的自定义流程」清单里，只调用清单里列出的流程，不要编造或猜测未列出的流程。name 优先填清单里的流程名（唯一）；也可填「命令」里的命令词，但同一命令词对应多条流程时（清单里命令相同），必须改用流程名。allow_args=true 的流程可把用户原文里的补充内容填进 args，否则不要传。同一回答内最多调用一个流程、不得重复。回执 status=handled 表示流程已完成，按 replies 的实际内容回答；cancelled 表示确认超时或被跳过、流程未执行；rejected 表示无权或参数不符，不得声称成功；unknown 表示结果未确认，不得重试或声称成功。不要用「能不能成功看平台反馈」「你自己去查」这类推诿说法。",
+        "custom_workflow": "run_custom_workflow：仅在用户明确要求触发某条自定义流程，或消息本身就是清单里的完整命令（如「@命令词 参数」）时调用；打招呼、叫名字、普通聊天（如「在吗」「早上好」）不要调用，直接回答。只调用消息末尾「这位玩家当前可用的自定义流程」清单里的流程，不要编造清单外的流程。name 填清单里的流程名或「命令:」后的命令词；命令词对应多条流程时必须用流程名。只有标「参数:是」的流程可把用户补充内容填进 args，否则不要传。同一回答最多调用一个流程、不得重复。回执 handled 按 replies 回答；cancelled 表示未执行；rejected 表示无权或参数不符、unknown 表示结果未确认，都不得声称成功或重试。",
         "look": "look：查看当前画面。当用户询问现在画面/大厅里有什么/发生了什么/你看到了什么，或回答确实需要确认画面时调用。主模型本轮的用户问题会一并传给视觉子模型；instruction 要写清需要从画面拿什么，可省略，省略时视觉子模型按用户问题提取信息。look 返回视觉子模型的文字转述；主模型是否另收到原图取决于 ai_chat.vision.direct_to_main/当前配置，若本轮已直接收到图，应结合图判断，不要因 look 文案否认画面。unavailable/rejected 时如实说没看到，不要编造。同一回答最多 2 次，不重复 instruction。",
         "speak": "speak：让 BOT 用语音说话。根据实际 tts.model 只保留对应一套，删掉另一套即可。\n通用/S1/未知模型：当用户明确要求读出来/念一下/用语音/说出来/读给我听，或回复确实需要声音时调用；普通回复默认不调用。text 填要朗读的文字或段落，自然口语，不要 Markdown/URL/@命令/代码，不超字数。S1 用固定括号标签词，未知模型只用 text/通用参数；style 仅支持模型；speed 0.5–2.0、volume_db -20–20，不确定只传 text。\n【S2.1 / S2.1-free / S2-pro】使用方括号自然语言 cue，例如 [happy]、[whispers sweetly]、[laughing nervously]；句级情绪放句首，tone 可放句中，每句最多建议 3 个，不要使用 S1 的 (括号) 固定标签。emotion/style 参数与 text 内联二选一，不要重复同一 cue；style 仅模型支持时使用。\n【Drama-3】方括号是给演员的导演指示，可中文或任意语言，放在作用词前，例如 [calm, measured storyteller voice]、[压低声音]；声音/停顿也放方括号，如 [small laugh]、[shaky breath]；可用配对标签 <whisper>…</whisper>、<emphasis>、<soft>、<fast>、<slow>、<stress>、<forceful>；语言标签如 <french>…</french> 为实验性；多说话人用 <|speaker:N|> + reference_id 数组（当前 speak 只支持单音色，不要伪造）。不要把 Drama 写成 S2 的固定情绪标签。\n调用后仍要发文字回复；queued 只表示排队、文字后播放，不代表已播放，不要声称读完；同一文本不重复。"
       },

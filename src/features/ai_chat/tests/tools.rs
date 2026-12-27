@@ -285,13 +285,17 @@ fn custom_workflow_tool_schema_is_stable_and_identity_free() {
     assert_eq!(required, &vec![serde_json::json!("name")]);
     let properties = parameters["properties"].as_object().unwrap();
     assert_eq!(properties.len(), 2);
-    assert_eq!(properties["name"]["maxLength"], 60);
+    assert_eq!(
+        properties["name"]["maxLength"],
+        crate::features::custom_workflow::MAX_WORKFLOW_IDENT_CHARS,
+        "工具 schema 的 name 上限必须与配置校验/清单（不截断）共用同一个常量"
+    );
     assert_eq!(properties["name"]["minLength"], 1);
     assert_eq!(properties["args"]["maxLength"], 100);
     // 稳定前缀：schema 与 description 都不得内嵌某个玩家可用的流程清单。
     // 描述里可以引用清单标题（固定文案），但不能出现清单条目或具体流程名。
     let description = tool["function"]["description"].as_str().unwrap();
-    for needle in ["流程名：", "- 流程名：", "点歌", "hold-w"] {
+    for needle in ["- 流程名", "流程名：", "点歌", "hold-w"] {
         assert!(
             !description.contains(needle),
             "工具描述不得内嵌流程清单（{needle}）：{description}"
@@ -370,7 +374,7 @@ fn custom_workflow_tool_prompt_is_injected_independently_from_command_prompt() {
     let workflow_only = response_system_prompt_with_all_tools(&config, false, false, false, true);
     assert!(workflow_only.contains("run_custom_workflow："));
     assert!(workflow_only.contains("这位玩家当前可用的自定义流程"));
-    assert!(workflow_only.contains("allow_args=true"));
+    assert!(workflow_only.contains("参数:是"));
     assert!(workflow_only.contains("cancelled"));
     assert!(workflow_only.contains("unknown"));
     assert!(!workflow_only.contains("execute_game_command："));
@@ -420,6 +424,10 @@ fn custom_workflow_tool_description_is_configurable_and_falls_back() {
         description.contains("这位玩家当前可用的自定义流程"),
         "空值必须回退内置默认描述：{description}"
     );
+    assert!(
+        description.contains("参数:是"),
+        "默认描述要说明只有标「参数:是」的流程才可传 args：{description}"
+    );
 
     // 旧配置缺少 custom_workflow 提示词/描述时按内置默认补齐，不报错。
     let mut value = serde_json::to_value(AiChatConfig::default()).unwrap();
@@ -433,10 +441,13 @@ fn custom_workflow_tool_description_is_configurable_and_falls_back() {
         default_custom_workflow_tool_prompt()
     );
     assert_eq!(parsed.tool_descriptions.custom_workflow, "");
-    assert!(parsed.allow_custom_workflows, "缺省默认允许自定义流程");
+    assert!(
+        !parsed.allow_custom_workflows,
+        "缺省默认关闭自定义流程工具（7.9.3 起，需在面板显式打开）"
+    );
     // 保存时字段仍在（不能因为缺省被静默省略）。
     let saved = serde_json::to_value(&parsed).unwrap();
     assert!(saved["tool_prompts"]["custom_workflow"].is_string());
     assert!(saved["tool_descriptions"]["custom_workflow"].is_string());
-    assert_eq!(saved["allow_custom_workflows"], true);
+    assert_eq!(saved["allow_custom_workflows"], false);
 }

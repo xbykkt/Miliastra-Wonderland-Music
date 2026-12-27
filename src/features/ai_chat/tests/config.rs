@@ -374,9 +374,13 @@ fn custom_workflow_prompt_and_description_are_validated() {
         "message={message}"
     );
 
-    // allow_custom_workflows 是纯开关，不参与校验。
+    // allow_custom_workflows 是纯开关，不参与校验；默认关闭（7.9.3 起）。
     let mut toggled = AiChatConfig::default();
-    toggled.allow_custom_workflows = false;
+    assert!(
+        !toggled.allow_custom_workflows,
+        "默认配置必须关闭自定义流程工具"
+    );
+    toggled.allow_custom_workflows = true;
     assert!(toggled.validate().is_ok());
 }
 

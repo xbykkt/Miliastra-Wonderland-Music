@@ -812,7 +812,6 @@ impl AppServices {
                                                 parsed,
                                                 &request.name,
                                                 request.args.as_deref().unwrap_or(""),
-                                                &workflow_audiences,
                                                 &config,
                                             )
                                             .unwrap_or_else(|error| {
@@ -1345,10 +1344,11 @@ impl AppServices {
         parsed: &RoutedCommand,
         name: &str,
         args: &str,
-        audiences: &[crate::features::custom_workflow::WorkflowAudience],
         config: &crate::features::ai_chat::AiChatConfig,
     ) -> Result<serde_json::Value> {
-        use crate::features::custom_workflow::{CustomWorkflowInvocation, WorkflowCompletion};
+        use crate::features::custom_workflow::{
+            AiWorkflowSelection, CustomWorkflowInvocation, WorkflowCompletion,
+        };
         if !config.allow_custom_workflows {
             return Ok(serde_json::json!({"status":"rejected","reason":"自定义流程工具已关闭"}));
         }
@@ -1364,10 +1364,14 @@ impl AppServices {
         {
             return Ok(serde_json::json!({"status":"rejected","reason":"全局命令开关已关闭"}));
         }
+        // 权限范围在**真正执行的这一刻**按实时配置与身份重算：提问开始到工具调用
+        // 之间可能发生了热重载（流程改回 pink / 身份被移除 / 显式 override 收紧），
+        // 不能拿请求开始时的快照放行。
+        let audiences = self.ai_chat_workflow_audiences(parsed);
         let prepared = match self
             .business
             .custom_workflow
-            .ai_prepare(name, args, audiences)
+            .ai_prepare(name, args, &audiences)
         {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -1394,6 +1398,11 @@ impl AppServices {
             actor_display: self.mapped_actor_name(&parsed.username, parsed.account.as_ref()),
             message_type: parsed.message_type.clone(),
             user_command,
+            ai: Some(AiWorkflowSelection {
+                target: name.trim().to_string(),
+                args: args.trim().to_string(),
+                allowed: audiences,
+            }),
         };
         let service = self.business.custom_workflow.clone();
         let capture = self.ui.chat_output.capture_replies();
@@ -1416,7 +1425,7 @@ impl AppServices {
                 })
             }
         };
-        if !replies.is_empty() {
+        if let Some(replies) = bounded_replies(replies) {
             receipt["replies"] = serde_json::json!(replies);
         }
         Ok(receipt)
@@ -1472,12 +1481,69 @@ impl AppServices {
             "status":"handled",
             "reason":"命令已执行完成，业务结果已确认。"
         });
-        if !replies.is_empty() {
+        if let Some(replies) = bounded_replies(replies) {
             // 这是玩家实际看到的文案，模型据此判断成功与否、并保持口径一致。
             receipt["replies"] = serde_json::json!(replies);
         }
         Ok(receipt)
     }
+}
+
+/// 回执里透传给模型的业务回复上限。
+///
+/// 一条流程/命令可能发出很多条或多条超长回复；全部塞进工具回执会让下一轮
+/// 请求的 token 暴涨甚至超出上下文预算。只保留前几条、并按总字符预算截断。
+const RECEIPT_REPLY_MAX_COUNT: usize = 5;
+const RECEIPT_REPLY_MAX_CHARS: usize = 600;
+const RECEIPT_REPLY_ITEM_MAX_CHARS: usize = 240;
+
+/// 把执行期间捕获到的回复裁剪成回执可用的列表；空列表返回 `None`（回执不带 replies 字段）。
+///
+/// 裁剪后若确实丢了内容（条数或字符数超限），末尾追加一条说明，避免模型把
+/// 「只看到前几条」当成业务只回了这几条。
+fn bounded_replies(replies: Vec<String>) -> Option<Vec<String>> {
+    if replies.is_empty() {
+        return None;
+    }
+    let mut kept = Vec::new();
+    let mut total = 0usize;
+    let mut truncated = false;
+    for reply in replies {
+        if kept.len() >= RECEIPT_REPLY_MAX_COUNT {
+            truncated = true;
+            break;
+        }
+        let remaining = RECEIPT_REPLY_MAX_CHARS.saturating_sub(total);
+        if remaining == 0 {
+            truncated = true;
+            break;
+        }
+        let mut text: String = reply.chars().take(RECEIPT_REPLY_ITEM_MAX_CHARS).collect();
+        if text.chars().count() < reply.chars().count() {
+            text.push('…');
+            truncated = true;
+        }
+        let count = text.chars().count();
+        if count > remaining {
+            // 给省略号留一个位置，保证总长不越过 RECEIPT_REPLY_MAX_CHARS。
+            // 只剩 1 个字符的预算时只放省略号本身。
+            if remaining <= 1 {
+                text = "…".to_string();
+            } else {
+                text = text.chars().take(remaining - 1).collect();
+                if !text.ends_with('…') {
+                    text.push('…');
+                }
+            }
+            truncated = true;
+        }
+        total += text.chars().count();
+        kept.push(text);
+    }
+    if truncated {
+        kept.push("（其余回复已省略）".to_string());
+    }
+    Some(kept)
 }
 
 /// 由权限档位与显式 `command_access` 策略算出提问者可用的流程开放范围。
@@ -1505,57 +1571,54 @@ fn ai_chat_workflow_audiences_for(
 
 /// 把可用自定义流程整理成提示词尾部的多行清单。
 ///
-/// 每行：`- 流程名：…｜说明：<描述>｜命令：a、b｜允许参数：是/否｜执行前需确认：是/否`。
-/// 用户填的 name/description 是不可信文本：先压成单行、去控制字符，再按长度上限
-/// 截断，避免超过预算或把换行带进提示词破坏段落结构。
+/// 每行：`- <流程名>｜<说明>｜命令:a、b｜参数:是/否｜执行前需确认`（命令与流程名相同、
+/// 说明与流程名相同、`执行前需确认` 为否时省略对应段）。
+/// 流程名/命令词**不截断**（只折叠空白/控制字符/`｜`）：它们要原样回传给
+/// `run_custom_workflow.name` 做精确匹配，截断就会「列得出、调不动」；长度上限
+/// 由配置校验 [`crate::features::custom_workflow::MAX_WORKFLOW_IDENT_CHARS`] 与
+/// 工具参数解析共用同一个常量。说明（description）是自由文本，仍按长度截断。
 fn format_ai_workflow_catalog(
     entries: &[crate::features::custom_workflow::AiWorkflowCatalogEntry],
     audiences: &[crate::features::custom_workflow::WorkflowAudience],
 ) -> Vec<String> {
-    const MAX_NAME_CHARS: usize = 24;
     const MAX_DESCRIPTION_CHARS: usize = 60;
-    let clean = |text: &str, max: usize| -> String {
-        let single_line: String = text
-            .chars()
-            .map(|ch| if ch.is_control() { ' ' } else { ch })
-            .collect();
-        let trimmed = single_line.split_whitespace().collect::<Vec<_>>().join(" ");
-        if trimmed.chars().count() <= max {
-            trimmed
+    let clean = crate::features::custom_workflow::collapse_single_line;
+    let truncate = |text: String, max: usize| -> String {
+        if text.chars().count() <= max {
+            text
         } else {
-            format!("{}…", trimmed.chars().take(max).collect::<String>())
+            format!("{}…", text.chars().take(max).collect::<String>())
         }
     };
     entries
         .iter()
         .filter(|entry| audiences.contains(&entry.audience))
         .map(|entry| {
-            let name = clean(&entry.name, MAX_NAME_CHARS);
-            let description = clean(&entry.description, MAX_DESCRIPTION_CHARS);
+            let name = clean(&entry.name);
+            let description = truncate(clean(&entry.description), MAX_DESCRIPTION_CHARS);
+            // 命令词与流程名相同就不重复列（按流程名本来就能命中）。
             let commands = entry
                 .commands
                 .iter()
-                .map(|command| clean(command.trim().trim_start_matches('@'), MAX_NAME_CHARS))
-                .filter(|command| !command.is_empty())
+                .map(|command| clean(command.trim().trim_start_matches('@')))
+                .filter(|command| !command.is_empty() && !command.eq_ignore_ascii_case(&name))
                 .collect::<Vec<_>>()
                 .join("、");
-            let commands = if commands.is_empty() {
-                "（无，仅可按流程名调用）".to_string()
-            } else {
-                commands
-            };
-            format!(
-                "- 流程名：{}｜说明：{}｜命令：{}｜允许参数：{}｜执行前需确认：{}",
-                name,
-                description,
-                commands,
-                if entry.allow_args { "是" } else { "否" },
-                if entry.confirm_before_run {
-                    "是"
-                } else {
-                    "否"
-                },
-            )
+            let mut line = format!("- {name}");
+            if !description.is_empty() && !description.eq_ignore_ascii_case(&name) {
+                line.push('｜');
+                line.push_str(&description);
+            }
+            if !commands.is_empty() {
+                line.push_str("｜命令:");
+                line.push_str(&commands);
+            }
+            line.push_str("｜参数:");
+            line.push_str(if entry.allow_args { "是" } else { "否" });
+            if entry.confirm_before_run {
+                line.push_str("｜执行前需确认");
+            }
+            line
         })
         .collect()
 }
@@ -2652,7 +2715,8 @@ mod tests {
     }
 
     /// 尾部清单：每行包含名称/说明/命令/参数/确认标记；按 audience 过滤；
-    /// 不可信文本折叠为单行并按长度截断。
+    /// 不可信文本折叠为单行；流程名与命令词不截断（否则「列得出、调不动」），
+    /// 仅说明按长度截断。
     #[test]
     fn workflow_catalog_lists_only_allowed_audiences_and_sanitizes_text() {
         use crate::features::custom_workflow::WorkflowAudience;
@@ -2689,12 +2753,9 @@ mod tests {
         assert_eq!(user.len(), 2, "{user:?}");
         assert_eq!(
             user[0],
-            "- 流程名：大厅点歌｜说明：帮玩家点一首歌｜命令：点歌、song｜允许参数：是｜执行前需确认：否"
+            "- 大厅点歌｜帮玩家点一首歌｜命令:点歌、song｜参数:是"
         );
-        assert_eq!(
-            user[1],
-            "- 流程名：无命令流程｜说明：只能按流程名调用｜命令：（无，仅可按流程名调用）｜允许参数：否｜执行前需确认：否"
-        );
+        assert_eq!(user[1], "- 无命令流程｜只能按流程名调用｜参数:否");
         assert!(!user.iter().any(|line| line.contains("好友专属")));
 
         // 好友额外看到 FriendOnly。
@@ -2705,7 +2766,7 @@ mod tests {
         assert_eq!(friend.len(), 3, "{friend:?}");
         assert_eq!(
             friend[1],
-            "- 流程名：好友专属｜说明：只有好友能触发｜命令：好友流程｜允许参数：否｜执行前需确认：是"
+            "- 好友专属｜只有好友能触发｜命令:好友流程｜参数:否｜执行前需确认"
         );
 
         // 空范围不产出任何行（显式禁用时提示词尾部会渲染成空占位）。
@@ -2713,7 +2774,22 @@ mod tests {
         // 目录行不得夹带「必须调用」类措辞：边界说明统一在标题下那一行（build_prompt）。
         assert!(user.iter().all(|line| !line.contains("必须调用")));
 
-        // 不可信文本：控制字符/换行折叠成空格，超长截断并加省略号。
+        // 命令词与流程名相同：不重复列命令（按流程名本来就能命中）。
+        let same = vec![workflow_entry(
+            "签到",
+            "每日签到",
+            &["@签到"],
+            false,
+            false,
+            WorkflowAudience::Everyone,
+        )];
+        assert_eq!(
+            format_ai_workflow_catalog(&same, &[WorkflowAudience::Everyone]),
+            vec!["- 签到｜每日签到｜参数:否".to_string()]
+        );
+
+        // 不可信文本：控制字符/换行/列分隔符折叠成空格；流程名不截断（30 字原样保留），
+        // 说明超长截断并加省略号。
         let long_name = "名".repeat(30);
         let long_description = format!("第一行\n第二行\t{}", "说".repeat(80));
         let hostile = vec![workflow_entry(
@@ -2727,16 +2803,13 @@ mod tests {
         let lines = format_ai_workflow_catalog(&hostile, &[WorkflowAudience::Everyone]);
         let line = &lines[0];
         assert!(!line.contains('\n') && !line.contains('\t') && !line.contains('\u{7}'));
-        let name_part = line
-            .strip_prefix("- 流程名：")
-            .and_then(|rest| rest.split("｜说明：").next())
-            .unwrap();
-        assert_eq!(name_part, format!("{}…", "名".repeat(24)));
-        let description_part = line
-            .split("｜说明：")
-            .nth(1)
-            .and_then(|rest| rest.split("｜命令：").next())
-            .unwrap();
+        let mut parts = line.split('｜');
+        assert_eq!(
+            parts.next().unwrap(),
+            format!("- {long_name}"),
+            "流程名不得截断，否则模型照抄清单名会匹配不到：{line}"
+        );
+        let description_part = parts.next().unwrap();
         assert!(
             description_part.ends_with('…'),
             "超长说明必须截断：{description_part}"
@@ -2745,6 +2818,56 @@ mod tests {
             description_part.starts_with("第一行 第二行 说说"),
             "换行/制表符折叠为空格：{description_part}"
         );
-        assert!(line.contains("｜命令：点歌｜"), "{line}");
+        assert_eq!(parts.next(), Some("命令:点歌"));
+        assert_eq!(parts.next(), Some("参数:否"));
+        assert_eq!(parts.next(), None);
+
+        // 名称里的列分隔符 `｜` 必须被折叠掉，不能伪造出一列。
+        let with_pipe = vec![workflow_entry(
+            "签到｜伪造列",
+            "说明",
+            &[],
+            false,
+            false,
+            WorkflowAudience::Everyone,
+        )];
+        let lines = format_ai_workflow_catalog(&with_pipe, &[WorkflowAudience::Everyone]);
+        assert_eq!(lines, vec!["- 签到 伪造列｜说明｜参数:否".to_string()]);
+    }
+
+    /// 回执 replies 截断：条数上限 5、单项 ≤240 字、总长 ≤600 字，截断时附省略说明。
+    #[test]
+    fn bounded_replies_caps_count_and_total_length() {
+        assert!(bounded_replies(Vec::new()).is_none());
+
+        let short = vec!["第一条".to_string(), "第二条".to_string()];
+        assert_eq!(bounded_replies(short.clone()), Some(short));
+
+        // 条数超限：只留前 5 条 + 省略说明。
+        let many: Vec<String> = (0..8).map(|i| format!("第{i}条")).collect();
+        let kept = bounded_replies(many).unwrap();
+        assert_eq!(kept.len(), 6, "{kept:?}");
+        assert_eq!(kept[0], "第0条");
+        assert_eq!(kept[4], "第4条");
+        assert!(kept[5].contains("已省略"), "{kept:?}");
+
+        // 单项超长：截到 240 字 + 省略号。
+        let long = "字".repeat(300);
+        let kept = bounded_replies(vec![long]).unwrap();
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert_eq!(kept[0].chars().count(), 241);
+        assert!(kept[0].ends_with('…'));
+        assert!(kept[1].contains("已省略"));
+
+        // 总长上限：多条 240 字内容合计不超过 600 字（外加省略说明）。
+        let big: Vec<String> = (0..5).map(|_| "字".repeat(240)).collect();
+        let kept = bounded_replies(big).unwrap();
+        let body: usize = kept
+            .iter()
+            .filter(|text| !text.contains("已省略"))
+            .map(|text| text.chars().count())
+            .sum();
+        assert!(body <= RECEIPT_REPLY_MAX_CHARS, "总长超限：{body}");
+        assert!(kept.last().unwrap().contains("已省略"));
     }
 }

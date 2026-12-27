@@ -531,10 +531,8 @@ fn recent_actions_include_own_turns_without_hall_bot_lines() {
 fn custom_workflow_catalog_is_appended_to_the_tail_once() {
     let config = config();
     let workflows = vec![
-        "- 流程名：点歌流程｜说明：帮玩家点歌｜命令：点歌｜允许参数：是｜执行前需确认：否"
-            .to_string(),
-        "- 流程名：好友流程｜说明：仅好友｜命令：好友流程｜允许参数：否｜执行前需确认：是"
-            .to_string(),
+        "- 点歌流程｜帮玩家点歌｜命令:点歌｜参数:是".to_string(),
+        "- 好友流程｜仅好友｜参数:否｜执行前需确认".to_string(),
     ];
     let prompt = build_prompt(&PromptInput {
         config: &config,
@@ -553,19 +551,15 @@ fn custom_workflow_catalog_is_appended_to_the_tail_once() {
     );
     // 清单前必须有「目录≠必须调用」的边界说明，否则模型会把叫名字/闲聊都拿去调流程。
     assert!(
-        prompt.contains("不是必须调用的任务") && prompt.contains("普通聊天不要调用"),
+        prompt.contains("不是必须调用") && prompt.contains("普通聊天不要调用"),
         "缺少调用边界说明，实际: {prompt}"
     );
     assert!(
-        prompt.contains(
-            "- 流程名：点歌流程｜说明：帮玩家点歌｜命令：点歌｜允许参数：是｜执行前需确认：否"
-        ),
+        prompt.contains("- 点歌流程｜帮玩家点歌｜命令:点歌｜参数:是"),
         "实际: {prompt}"
     );
     assert!(
-        prompt.contains(
-            "- 流程名：好友流程｜说明：仅好友｜命令：好友流程｜允许参数：否｜执行前需确认：是"
-        ),
+        prompt.contains("- 好友流程｜仅好友｜参数:否｜执行前需确认"),
         "实际: {prompt}"
     );
     assert!(!prompt.contains("这位玩家当前没有可用的自定义流程"));
@@ -601,7 +595,7 @@ fn custom_workflow_catalog_is_appended_to_the_tail_once() {
         "实际: {empty}"
     );
     assert!(
-        !empty.contains("- 流程名："),
+        !empty.contains("- 点歌流程｜"),
         "空清单不得出现条目，实际: {empty}"
     );
 }
@@ -614,7 +608,7 @@ fn workflow_catalog_never_leaks_into_the_stable_prefix() {
     let system = response_system_prompt_with_all_tools(&config, true, true, true, true);
     assert!(system.contains("run_custom_workflow："));
     assert!(
-        !system.contains("- 流程名："),
+        !system.contains("- 流程名"),
         "system 不得内嵌流程清单，实际: {system}"
     );
     assert!(
@@ -622,7 +616,7 @@ fn workflow_catalog_never_leaks_into_the_stable_prefix() {
         "实际: {system}"
     );
     let tools = serde_json::to_string(&custom_workflow_tool(&config)).unwrap();
-    assert!(!tools.contains("- 流程名："));
+    assert!(!tools.contains("- 点歌流程｜"));
     assert!(!tools.contains("流程名："));
     // 同一配置重复拼装逐字节稳定。
     let again = response_system_prompt_with_all_tools(&config, true, true, true, true);

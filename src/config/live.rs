@@ -885,7 +885,7 @@ mod tests {
             ("ai_chat.hall_summary_budget", json!(34_567)),
             ("ai_chat.bot_token_budget", json!(45_678)),
             ("ai_chat.allow_commands", json!(false)),
-            ("ai_chat.allow_custom_workflows", json!(false)),
+            ("ai_chat.allow_custom_workflows", json!(true)),
             ("ai_chat.model", json!("test-model")),
             ("ai_chat.reasoning", json!("high")),
             ("ai_chat.max_tokens", json!(54_321)),

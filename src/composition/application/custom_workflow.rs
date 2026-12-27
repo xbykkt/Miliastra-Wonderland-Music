@@ -40,6 +40,7 @@ impl AppServices {
             actor_display: self.mapped_actor_name(&parsed.username, parsed.account.as_ref()),
             message_type: parsed.message_type.clone(),
             user_command: parsed.user_command.clone(),
+            ai: None,
         };
         let service = self.business.custom_workflow.clone();
         let mut port = self.port();

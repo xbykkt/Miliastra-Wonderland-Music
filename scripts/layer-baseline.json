@@ -647,7 +647,7 @@
         },
         {
           "path": "src/config/migrations.rs",
-          "count": 2
+          "count": 1
         },
         {
           "path": "src/config/store/mod.rs",
@@ -2064,7 +2064,7 @@
       "pub_items": 33
     },
     "src/composition/application/ai_chat_commands.rs": {
-      "lines": 2750,
+      "lines": 2873,
       "pub_items": 2
     },
     "src/composition/application/commands.rs": {
@@ -2072,7 +2072,7 @@
       "pub_items": 11
     },
     "src/composition/application/custom_workflow.rs": {
-      "lines": 769,
+      "lines": 770,
       "pub_items": 6
     },
     "src/composition/application/delivery.rs": {
@@ -2164,7 +2164,7 @@
       "pub_items": 11
     },
     "src/config/migrations.rs": {
-      "lines": 1490,
+      "lines": 1381,
       "pub_items": 10
     },
     "src/config/mod.rs": {
@@ -2336,8 +2336,8 @@
       "pub_items": 23
     },
     "src/features/custom_workflow.rs": {
-      "lines": 3209,
-      "pub_items": 34
+      "lines": 3566,
+      "pub_items": 37
     },
     "src/features/emoji.rs": {
       "lines": 13,
@@ -2400,8 +2400,8 @@
       "pub_items": 23
     },
     "src/features/ai_chat/config.rs": {
-      "lines": 923,
-      "pub_items": 45
+      "lines": 920,
+      "pub_items": 44
     },
     "src/features/ai_chat/memory.rs": {
       "lines": 1374,
@@ -2412,7 +2412,7 @@
       "pub_items": 9
     },
     "src/features/ai_chat/prompt.rs": {
-      "lines": 811,
+      "lines": 813,
       "pub_items": 21
     },
     "src/features/ai_chat/service.rs": {
@@ -2420,7 +2420,7 @@
       "pub_items": 3
     },
     "src/features/ai_chat/tools.rs": {
-      "lines": 438,
+      "lines": 441,
       "pub_items": 18
     },
     "src/features/ai_chat/vision.rs": {

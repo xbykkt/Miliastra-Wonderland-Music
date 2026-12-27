@@ -375,7 +375,7 @@ pub(crate) struct AiChatCustomWorkflowCall {
 ///
 /// 与 `execute_game_command` 相同，schema 必须与玩家身份/流程清单无关：
 /// 可用流程在 `build_prompt` 尾部逐轮给出，权限与参数复核始终在执行前做。
-const DEFAULT_CUSTOM_WORKFLOW_TOOL_DESCRIPTION: &str = "以当前提问者身份执行一个已配置的自定义流程；只在用户明确要求触发流程或消息本身就是 @ 命令时调用，普通聊天/叫名字不要调用。可用流程以用户消息末尾「这位玩家当前可用的自定义流程」为准，只能使用其中列出的流程；name 填清单里的流程名或命令词，允许参数的流程才可传 args。回执 status=handled 表示流程已执行完成；cancelled 表示确认超时或被跳过、流程未执行；rejected/unknown 不得声称成功。";
+const DEFAULT_CUSTOM_WORKFLOW_TOOL_DESCRIPTION: &str = "以当前提问者身份执行一条已配置的自定义流程；只在用户明确要求触发流程或消息本身就是 @ 命令时调用，普通聊天/叫名字不要调用。可用流程以消息末尾「这位玩家当前可用的自定义流程」为准；name 填清单里的流程名或命令词，只有标「参数:是」的流程才可传 args。回执 handled 表示已完成；cancelled 表示未执行；rejected/unknown 不得声称成功。";
 
 pub(crate) fn custom_workflow_tool(config: &AiChatConfig) -> Vec<serde_json::Value> {
     let description = configured_tool_prompt(
@@ -394,9 +394,9 @@ pub(crate) fn custom_workflow_tool(config: &AiChatConfig) -> Vec<serde_json::Val
                 "properties": {
                     "name": {
                         "type": "string",
-                        "description": "自定义流程名或其命令词，必须来自用户消息末尾的可用流程清单",
+                        "description": "自定义流程名或其命令词，必须来自消息末尾的可用流程清单",
                         "minLength": 1,
-                        "maxLength": 60
+                        "maxLength": crate::features::custom_workflow::MAX_WORKFLOW_IDENT_CHARS
                     },
                     "args": {
                         "type": "string",
@@ -422,7 +422,10 @@ pub(crate) fn parse_custom_workflow_arguments(raw: &str) -> Result<AiChatCustomW
             .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
     };
     call.name = call.name.trim().to_string();
-    if call.name.is_empty() || call.name.chars().count() > 60 || has_control(&call.name) {
+    if call.name.is_empty()
+        || call.name.chars().count() > crate::features::custom_workflow::MAX_WORKFLOW_IDENT_CHARS
+        || has_control(&call.name)
+    {
         anyhow::bail!("自定义流程 name 不合法");
     }
     if let Some(args) = call.args.as_mut() {

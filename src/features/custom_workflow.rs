@@ -14,6 +14,33 @@ pub use crate::ui::plan::{
 
 const MIN_POLL_MS: u64 = 50;
 
+/// AI 工具 `run_custom_workflow` 的 `name` 与清单里流程名/命令词的最大字符数。
+///
+/// 清单渲染**不得**把流程名/命令词截断（只能折叠空白/控制字符），否则模型照抄
+/// 清单里的短名会精确匹配不到原流程——「列得出、调不动」。所以上限放在配置校验
+/// 与工具解析共用的这一个常量上，而不是在展示层偷偷截断。
+pub(crate) const MAX_WORKFLOW_IDENT_CHARS: usize = 60;
+
+/// 把用户填写的文本折叠成单行：控制字符（含换行/制表符）与清单列分隔符 `｜`
+/// 转空格，连续空白压成一个。
+///
+/// 清单渲染与名称匹配共用同一口径，保证「清单里看到的名字」就是「能匹配上的名字」；
+/// `｜` 也要替换，否则流程名里带列分隔符会在清单里伪造出一列。
+pub(crate) fn collapse_single_line(text: &str) -> String {
+    text.chars()
+        .map(|ch| {
+            if ch.is_control() || ch == '｜' {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CustomWorkflowConfig {
@@ -75,6 +102,22 @@ impl CustomWorkflowConfig {
         for workflow in self.workflows.iter().filter(|workflow| workflow.enabled) {
             if workflow.steps.is_empty() {
                 bail!("custom workflow has no steps: {}", workflow.name.trim());
+            }
+            // AI 清单不截断流程名/命令词（截断会造成「列得出、调不动」），所以名称
+            // 必须在配置校验时就限制长度，并统一按折叠单行后的结果计长——与清单
+            // 展示、工具解析共用同一口径。
+            for (field, raw) in workflow.identifiers() {
+                let text = collapse_single_line(raw.trim().trim_start_matches('@'));
+                let length = text.chars().count();
+                if length > MAX_WORKFLOW_IDENT_CHARS {
+                    bail!(
+                        "自定义工作流「{}」的{}超过 {} 字（当前 {} 字，折叠空白后计）",
+                        workflow.name.trim(),
+                        field,
+                        MAX_WORKFLOW_IDENT_CHARS,
+                        length
+                    );
+                }
             }
             for step in &workflow.steps {
                 validate_configured_step(step)?;
@@ -301,6 +344,22 @@ pub struct CustomWorkflowDefinition {
     pub success_message: String,
 }
 
+impl CustomWorkflowDefinition {
+    /// 供 AI 清单展示与调用的标识符：流程名（若有）与各命令词。
+    ///
+    /// 流程名为空时清单用首个命令词代替，因此这里不把空名字算作标识符。
+    fn identifiers(&self) -> Vec<(&'static str, &str)> {
+        let mut out = Vec::new();
+        if !self.name.trim().is_empty() {
+            out.push(("流程名", self.name.as_str()));
+        }
+        for command in &self.commands {
+            out.push(("命令词", command.as_str()));
+        }
+        out
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CustomWorkflowStep {
@@ -366,6 +425,24 @@ pub struct CustomWorkflowInvocation {
     pub actor_display: String,
     pub message_type: String,
     pub user_command: String,
+    /// AI 聊天发起时的原始选择（目标、参数、当时允许的开放范围）。
+    ///
+    /// 普通聊天/远程触发为 `None`，`prepare` 按 `command.workflow` 解析；
+    /// AI 触发为 `Some`，`prepare` 用与 `ai_prepare` **同一个**解析函数重新选中
+    /// 同一条流程定义——不能再用 `find_workflow` 按列表顺序模糊匹配，否则
+    /// 校验的是 A、执行的可能是更靠前、同名/同命令词的 B（可绕过开放范围）。
+    pub ai: Option<AiWorkflowSelection>,
+}
+
+/// AI 聊天调用自定义流程时用于执行前复核的选择快照。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AiWorkflowSelection {
+    /// 模型给出的流程名或命令词原文（已 trim）。
+    pub target: String,
+    /// 模型给出的参数原文（已 trim，空串表示无参数）。
+    pub args: String,
+    /// 调用时按提问者身份算出的允许开放范围（执行前仍按实时配置复核）。
+    pub allowed: Vec<WorkflowAudience>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -590,10 +667,12 @@ impl CustomWorkflowService {
         if workflow.steps.is_empty() {
             bail!("自定义工作流没有步骤");
         }
+        // 「不存在」与「无权」必须同一句文案：单独说「无权」会向非好友泄露
+        // 仅好友可用（pink）的流程存在。
         let audience =
-            workflow_audience(workflow).ok_or_else(|| anyhow!("该自定义流程不支持当前消息来源"))?;
+            workflow_audience(workflow).ok_or_else(|| anyhow!("自定义工作流不存在或未启用"))?;
         if !allowed.contains(&audience) {
-            bail!("当前提问者无权使用该自定义流程");
+            bail!("自定义工作流不存在或未启用");
         }
         if !workflow.allow_args && !args.is_empty() {
             bail!("该自定义工作流不允许参数");
@@ -724,13 +803,53 @@ impl CustomWorkflowService {
         if !config.enabled {
             bail!("自定义工作流未启用");
         }
-        let workflow = find_workflow(&config, &invocation.command.workflow)
-            .ok_or_else(|| anyhow!("custom workflow not found: {}", invocation.command.workflow))?;
+        let (workflow, plan_workflow) = match &invocation.ai {
+            // AI 触发：复用与 `ai_prepare` 完全相同的选择函数重新选中同一条流程，
+            // 不能在 `prepare` 里改用 `find_workflow` 按列表顺序模糊匹配——那会让
+            // 「校验的 A」与「执行的 B」不是同一条（例如 A 的流程名恰好是更靠前
+            // 的 B 的命令词，或 A 的流程名为空退回命令词时），从而绕过开放范围与
+            // allow_args 复核。这里同时按实时配置重新复核开放范围与参数。
+            Some(selection) => {
+                let not_found =
+                    || anyhow!("custom workflow not found: {}", invocation.command.workflow);
+                let workflow = find_ai_workflow(
+                    &config,
+                    &selection.target,
+                    &selection.args,
+                    &selection.allowed,
+                )?
+                .ok_or_else(not_found)?;
+                let audience = workflow_audience(workflow).ok_or_else(not_found)?;
+                if !selection.allowed.contains(&audience) {
+                    bail!("自定义工作流不存在或未启用");
+                }
+                if !workflow.allow_args && !selection.args.trim().is_empty() {
+                    bail!("该自定义工作流不允许参数");
+                }
+                let command_name = workflow
+                    .commands
+                    .first()
+                    .map(|command| command.trim().trim_start_matches('@'))
+                    .filter(|command| !command.is_empty())
+                    .unwrap_or(selection.target.as_str());
+                let resolved = workflow_name(workflow, command_name);
+                if resolved != invocation.command.workflow {
+                    // ai_prepare 与 execute 之间配置被热更新替换了选中的流程：
+                    // 不能默默执行另一条，必须拒绝让玩家重试。
+                    bail!("自定义流程配置已变化，请重新发起");
+                }
+                (workflow, resolved)
+            }
+            None => {
+                let workflow =
+                    find_workflow(&config, &invocation.command.workflow).ok_or_else(|| {
+                        anyhow!("custom workflow not found: {}", invocation.command.workflow)
+                    })?;
+                (workflow, invocation.command.workflow.clone())
+            }
+        };
         if workflow.steps.is_empty() {
-            bail!(
-                "custom workflow has no steps: {}",
-                invocation.command.workflow
-            );
+            bail!("custom workflow has no steps: {}", plan_workflow);
         }
 
         let context = WorkflowContext::new(invocation);
@@ -754,7 +873,7 @@ impl CustomWorkflowService {
             (!success_message.is_empty()).then(|| context.render(success_message));
 
         Ok(WorkflowPlan {
-            workflow: invocation.command.workflow.clone(),
+            workflow: plan_workflow,
             confirmation,
             steps: compile_plan_steps(steps),
             success_message,
@@ -1685,8 +1804,9 @@ fn command_boundary(ch: Option<char>) -> bool {
 fn normalize_name(text: &str) -> String {
     // 流程名与命令词都允许带前导 `@`：统一去掉后再比较，
     // 这样 `@点歌` 与 `点歌` 都能命中同一个流程（AI 传参常见带 `@`）。
-    text.trim()
-        .trim_start_matches('@')
+    // 同时折叠内部空白/控制字符：清单渲染走 `collapse_single_line`，两边必须同口径，
+    // 否则名字里带连续空格/换行的流程会在清单里显示成折叠后的样子、模型照抄却匹配不上。
+    collapse_single_line(text.trim().trim_start_matches('@'))
         .trim()
         .to_ascii_lowercase()
 }
@@ -1900,6 +2020,7 @@ mod tests {
             actor_display: String::new(),
             message_type: "blue".to_string(),
             user_command: joined_command("@测试流程", args),
+            ai: None,
         }
     }
 
@@ -2985,14 +3106,21 @@ mod tests {
         assert_eq!(by_alias.command.args, "");
         assert_eq!(by_alias.raw, "点歌");
 
-        // 不在 allowed 中拒绝。
+        // 不在 allowed 中拒绝；文案与「不存在」相同，避免向非好友泄露 pink 流程存在。
         let denied = service
             .ai_prepare("点歌流程", "", &[WorkflowAudience::FriendOnly])
             .unwrap_err();
-        assert!(denied.to_string().contains("无权"), "实际：{denied}");
+        assert!(
+            denied.to_string().contains("不存在或未启用"),
+            "实际：{denied}"
+        );
+        assert!(
+            !denied.to_string().contains("无权"),
+            "不得泄露存在：{denied}"
+        );
         let none_allowed = service.ai_prepare("点歌流程", "", &[]).unwrap_err();
         assert!(
-            none_allowed.to_string().contains("无权"),
+            none_allowed.to_string().contains("不存在或未启用"),
             "实际：{none_allowed}"
         );
 
@@ -3205,5 +3333,234 @@ mod tests {
             .ai_prepare("example", "3", &[WorkflowAudience::Everyone])
             .unwrap_err();
         assert!(error.to_string().contains("未启用"), "实际：{error}");
+    }
+
+    /// 从 `ai_prepare` 的返回构造 AI 路径的 invocation（带原始选择快照）。
+    fn ai_invocation(
+        service: &CustomWorkflowService,
+        target: &str,
+        args: &str,
+        allowed: &[WorkflowAudience],
+    ) -> CustomWorkflowInvocation {
+        let prepared = service.ai_prepare(target, args, allowed).unwrap();
+        CustomWorkflowInvocation {
+            command: prepared.command,
+            username: "用户".to_string(),
+            actor_display: String::new(),
+            message_type: "blue".to_string(),
+            user_command: prepared.raw,
+            ai: Some(AiWorkflowSelection {
+                target: target.to_string(),
+                args: args.to_string(),
+                allowed: allowed.to_vec(),
+            }),
+        }
+    }
+
+    /// P0 回归：流程 A 的流程名恰好是更靠前流程 B 的命令词。
+    ///
+    /// `ai_prepare` 按流程名精确命中 A，旧实现在 `prepare` 里改用 `find_workflow`
+    /// 按列表顺序取第一条 name/command 命中 → 命中排在前面的 B，校验 A 却执行 B。
+    #[test]
+    fn ai_execute_does_not_execute_a_different_workflow_than_the_one_validated() {
+        let mut a = workflow();
+        a.name = "签到".to_string();
+        a.commands = vec!["签到A".to_string()];
+        a.allow_args = true;
+        a.message_types = vec!["blue".to_string()];
+        a.success_message = "执行了A".to_string();
+        let mut b = workflow();
+        b.name = "别的东西".to_string();
+        b.commands = vec!["签到".to_string()];
+        b.allow_args = false;
+        b.message_types = vec!["pink".to_string()];
+        b.success_message = "执行了B".to_string();
+        let mut cfg = config(b);
+        cfg.workflows.push(a);
+        let service = CustomWorkflowService::new(cfg, defaults());
+
+        // 普通大厅成员（只能 Everyone）：按流程名「签到」应命中 A，而不是被排在前面的 B 劫持。
+        let invocation = ai_invocation(&service, "签到", "参数", &[WorkflowAudience::Everyone]);
+        let mut port = RecordingPort::new(FreshMessageOutcome::Timeout);
+        let completion = service.execute(&invocation, &mut port).unwrap();
+        assert_eq!(completion, WorkflowCompletion::Completed);
+        assert!(
+            port.events
+                .iter()
+                .any(|event| event.contains("action-plan:签到:")),
+            "必须执行被校验的流程 A：{:?}",
+            port.events
+        );
+        assert!(
+            !port.events.iter().any(|event| event.contains("执行了B")),
+            "不得执行排在前面的流程 B：{:?}",
+            port.events
+        );
+        // success_message 用 A 的。
+        assert!(
+            port.events.iter().any(|event| event == "send:执行了A"),
+            "{:?}",
+            port.events
+        );
+    }
+
+    /// P0 回归：被选流程流程名为空（workflow_name 退回命令词）时，
+    /// `prepare` 不能命中更靠前的同命令词流程。
+    #[test]
+    fn ai_execute_handles_empty_workflow_name_without_falling_back_to_first_match() {
+        let mut first = workflow();
+        first.name = "前置同名".to_string();
+        first.commands = vec!["同词".to_string()];
+        first.allow_args = false;
+        first.message_types = vec!["pink".to_string()];
+        let mut second = workflow();
+        second.name = String::new();
+        second.commands = vec!["同词".to_string()];
+        second.allow_args = true;
+        second.message_types = vec!["blue".to_string()];
+        let mut cfg = config(first);
+        cfg.workflows.push(second);
+        let service = CustomWorkflowService::new(cfg, defaults());
+
+        // 普通成员带参数：按命令词只能落到 blue 的 second（allow_args=true）。
+        let invocation = ai_invocation(&service, "同词", "带参", &[WorkflowAudience::Everyone]);
+        let mut port = RecordingPort::new(FreshMessageOutcome::Timeout);
+        service.execute(&invocation, &mut port).unwrap();
+        assert!(
+            port.events
+                .iter()
+                .any(|event| event.contains("action-plan:同词:")),
+            "{:?}",
+            port.events
+        );
+        // 第一条 pink 流程不应被执行（否则就是「校验 A、执行 B」）。
+        let first_events: Vec<&String> = port
+            .events
+            .iter()
+            .filter(|event| event.contains("前置同名"))
+            .collect();
+        assert!(first_events.is_empty(), "{:?}", port.events);
+    }
+
+    /// 热重载把被选流程改回 pink（不在 allowed）后，`prepare` 必须拒绝执行。
+    #[test]
+    fn ai_execute_rechecks_audience_against_live_config() {
+        let mut value = workflow();
+        value.name = "签到".to_string();
+        value.commands = vec!["签到".to_string()];
+        value.message_types = vec!["blue".to_string()];
+        let shared = Arc::new(RwLock::new(config(value)));
+        let service = CustomWorkflowService::with_live_config(shared.clone(), defaults());
+        let invocation = ai_invocation(&service, "签到", "", &[WorkflowAudience::Everyone]);
+
+        shared.write().unwrap().workflows[0].message_types = vec!["pink".to_string()];
+        let mut port = RecordingPort::new(FreshMessageOutcome::Timeout);
+        let error = service.execute(&invocation, &mut port).unwrap_err();
+        assert!(
+            error.to_string().contains("不存在或未启用"),
+            "实际：{error}"
+        );
+        assert!(port.events.is_empty(), "{:?}", port.events);
+    }
+
+    /// 热重载把被选流程改名为别的流程（或替换了定义）后，AI 调用必须拒绝而不是执行新定义。
+    #[test]
+    fn ai_execute_rejects_when_selected_workflow_changed_between_prepare_and_execute() {
+        let mut value = workflow();
+        value.name = "签到".to_string();
+        value.commands = vec!["签到".to_string()];
+        let shared = Arc::new(RwLock::new(config(value)));
+        let service = CustomWorkflowService::with_live_config(shared.clone(), defaults());
+        let invocation = ai_invocation(&service, "签到", "", &[WorkflowAudience::Everyone]);
+
+        // 配置被替换：原流程改名（按原名已找不到），不得退回去执行别的同名/同命令词流程。
+        shared.write().unwrap().workflows[0].name = "签到改名".to_string();
+        shared.write().unwrap().workflows[0].commands = vec!["签到改名".to_string()];
+        let mut port = RecordingPort::new(FreshMessageOutcome::Timeout);
+        let error = service.execute(&invocation, &mut port).unwrap_err();
+        assert!(
+            error.to_string().contains("not found")
+                || error.to_string().contains("不存在")
+                || error.to_string().contains("配置已变化"),
+            "实际：{error}"
+        );
+        assert!(port.events.is_empty(), "{:?}", port.events);
+
+        // 同名流程的步骤被热重载替换成另一套：解析到的流程名不变，但按实时定义
+        // 重新构造的 plan 必须用新步骤（不能继续执行旧 plan 的快照）。
+        let mut before = workflow();
+        before.name = "签到".to_string();
+        before.commands = vec!["签到".to_string()];
+        before.steps = vec![step("key")];
+        let shared = Arc::new(RwLock::new(config(before)));
+        let service = CustomWorkflowService::with_live_config(shared.clone(), defaults());
+        let invocation = ai_invocation(&service, "签到", "", &[WorkflowAudience::Everyone]);
+        shared.write().unwrap().workflows[0].steps = vec![step("wait"), step("key")];
+        shared.write().unwrap().workflows[0].steps[0].wait_ms = Some(5);
+        let mut port = RecordingPort::new(FreshMessageOutcome::Timeout);
+        service.execute(&invocation, &mut port).unwrap();
+        assert!(
+            port.events
+                .iter()
+                .any(|event| event.contains("action-plan:签到:wait,press_key")),
+            "执行前应按实时配置重新 prepare：{:?}",
+            port.events
+        );
+    }
+
+    /// 普通聊天路径（ai: None）仍按 `command.workflow` 用 find_workflow 解析，不受影响。
+    #[test]
+    fn chat_path_without_ai_selection_still_resolves_by_workflow_name() {
+        let service = CustomWorkflowService::new(config(workflow()), defaults());
+        let mut port = RecordingPort::new(FreshMessageOutcome::Timeout);
+        let completion = service.execute(&invocation("3"), &mut port).unwrap();
+        assert_eq!(completion, WorkflowCompletion::Completed);
+        assert!(
+            port.events
+                .iter()
+                .any(|event| event.contains("action-plan:example:"))
+        );
+    }
+
+    /// 名称长度校验：流程名/命令词超过 60 字（折叠空白后计）必须在校验阶段拒绝；
+    /// 60 字边界允许；带前导 `@` 的命令词按去掉 `@` 后计长。
+    #[test]
+    fn configuration_rejects_overlong_workflow_identifiers() {
+        let mut value = workflow();
+        value.name = "名".repeat(MAX_WORKFLOW_IDENT_CHARS + 1);
+        let error = config(value).validate().unwrap_err();
+        assert!(error.to_string().contains("超过 60 字"), "实际：{error}");
+
+        let mut value = workflow();
+        value.commands = vec![format!("@{}", "令".repeat(MAX_WORKFLOW_IDENT_CHARS + 1))];
+        let error = config(value).validate().unwrap_err();
+        assert!(
+            error.to_string().contains("命令词超过 60 字"),
+            "实际：{error}"
+        );
+
+        // 60 字边界允许；连续空白折叠后不超过 60 也允许。
+        let mut ok = workflow();
+        ok.name = "名".repeat(MAX_WORKFLOW_IDENT_CHARS);
+        assert!(config(ok).validate().is_ok());
+        let mut spaced = workflow();
+        spaced.name = format!(
+            "名{}  {}",
+            " ".repeat(3),
+            "名".repeat(MAX_WORKFLOW_IDENT_CHARS - 2)
+        );
+        assert_eq!(
+            collapse_single_line(&spaced.name).chars().count(),
+            MAX_WORKFLOW_IDENT_CHARS
+        );
+        assert!(config(spaced).validate().is_ok(), "折叠空白后 60 字应允许");
+    }
+
+    /// 名称匹配与清单渲染同口径：内部连续空白/制表符折叠后仍能命中。
+    #[test]
+    fn normalize_name_collapses_inner_whitespace_and_at_prefix() {
+        assert_eq!(normalize_name("  @大厅  流程\tA "), "大厅 流程 a");
+        assert_eq!(normalize_name("大厅 流程 a"), "大厅 流程 a");
+        assert_eq!(normalize_name("A｜B"), "a b");
     }
 }

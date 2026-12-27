@@ -318,7 +318,7 @@ pub(super) fn ai_chat_section() -> Vec<ConfigFieldSchema> {
             "allow_custom_workflows",
             "允许调用自定义流程",
             FieldKind::Bool,
-            "允许 AI 通过独立工具 run_custom_workflow 调用用户自定义流程；流程可用范围按流程 message_types 与提问者身份判定，提交前仍复核权限",
+            "允许 AI 通过独立工具 run_custom_workflow 调用用户自定义流程（默认关闭，需手动开启）；流程可用范围按流程 message_types 与提问者身份判定，提交前仍复核权限",
         ),
         ConfigFieldSchema::db_live(
             "model",
