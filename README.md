@@ -1,4 +1,4 @@
-# Miliastra Wonderland Music
+# <a href="https://github.com/XingNian-www/Miliastra-Wonderland-Music"><font dir="auto" style="vertical-align: inherit;">建议使用原版Miliastra Wonderland Music</a>
 
 Miliastra Wonderland Music 是一个面向 Windows 的原神/千星奇域点歌与聊天自动化工具。它读取游戏聊天中的命令，通过内置播放器播放音乐，并提供歌词、队列、好友操作和多人娱乐玩法。
 
